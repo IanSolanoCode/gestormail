@@ -2,8 +2,9 @@
 mod db;
 
 use db::{
-    agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo, crear_grupo, listar_contactos,
-    listar_grupos, quitar_contacto_de_grupo,
+    actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
+    crear_grupo, crear_plantilla, eliminar_plantilla, listar_contactos, listar_grupos,
+    listar_plantillas, quitar_contacto_de_grupo,
 };
 use serde::Serialize;
 
@@ -72,7 +73,11 @@ pub fn run() {
             listar_grupos,
             agregar_contacto_a_grupo,
             quitar_contacto_de_grupo,
-            contactos_de_grupo
+            contactos_de_grupo,
+            crear_plantilla,
+            listar_plantillas,
+            actualizar_plantilla,
+            eliminar_plantilla
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

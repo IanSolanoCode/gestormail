@@ -77,6 +77,15 @@ function seleccionarOpcion(vista?: Vista) {
         >
           Grupos
         </li>
+
+        <!-- Plantillas abre la vista de plantillas de correo -->
+        <li
+          class="carpeta"
+          :class="{ activa: props.vistaActual === 'plantillas' }"
+          @click="seleccionarOpcion('plantillas')"
+        >
+          Plantillas
+        </li>
       </ul>
     </section>
   </aside>

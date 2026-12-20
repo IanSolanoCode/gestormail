@@ -30,5 +30,13 @@ export interface Grupo {
   totalContactos: number;
 }
 
+// Plantilla coincide con la struct Plantilla de src-tauri/src/db.rs.
+export interface Plantilla {
+  id: number;
+  nombre: string;
+  asunto: string;
+  cuerpo: string;
+}
+
 // Vistas principales que puede mostrar App.vue.
-export type Vista = "correos" | "contactos" | "grupos";
+export type Vista = "correos" | "contactos" | "grupos" | "plantillas";
