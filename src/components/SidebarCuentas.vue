@@ -68,6 +68,15 @@ function seleccionarOpcion(vista?: Vista) {
         >
           Contactos
         </li>
+
+        <!-- Grupos abre la vista de grupos y contactos por grupo -->
+        <li
+          class="carpeta"
+          :class="{ activa: props.vistaActual === 'grupos' }"
+          @click="seleccionarOpcion('grupos')"
+        >
+          Grupos
+        </li>
       </ul>
     </section>
   </aside>

@@ -1,7 +1,10 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod db;
 
-use db::{agregar_contacto, listar_contactos};
+use db::{
+    agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo, crear_grupo, listar_contactos,
+    listar_grupos, quitar_contacto_de_grupo,
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -64,7 +67,12 @@ pub fn run() {
             greet,
             correos_de_prueba,
             agregar_contacto,
-            listar_contactos
+            listar_contactos,
+            crear_grupo,
+            listar_grupos,
+            agregar_contacto_a_grupo,
+            quitar_contacto_de_grupo,
+            contactos_de_grupo
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -6,6 +6,7 @@ import SidebarCuentas from "./components/SidebarCuentas.vue";
 import ListaCorreos from "./components/ListaCorreos.vue";
 import VisorCorreo from "./components/VisorCorreo.vue";
 import VistaContactos from "./components/VistaContactos.vue";
+import VistaGrupos from "./components/VistaGrupos.vue";
 
 // Cuentas de ejemplo (datos de prueba, sin conexión real).
 // Se pasan como prop a SidebarCuentas.
@@ -71,7 +72,10 @@ function cambiarVista(vista: Vista) {
     </template>
 
     <!-- Vista de contactos: ocupa la columna central y la derecha -->
-    <VistaContactos v-else />
+    <VistaContactos v-else-if="vistaActual === 'contactos'" />
+
+    <!-- Vista de grupos: también ocupa las columnas central y derecha -->
+    <VistaGrupos v-else />
   </main>
 </template>
 

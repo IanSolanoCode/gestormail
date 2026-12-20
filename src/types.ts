@@ -22,5 +22,13 @@ export interface Contacto {
   email: string;
 }
 
+// Grupo coincide con la struct Grupo de src-tauri/src/db.rs.
+// Rust usa rename_all = "camelCase", por eso el campo llega como totalContactos.
+export interface Grupo {
+  id: number;
+  nombre: string;
+  totalContactos: number;
+}
+
 // Vistas principales que puede mostrar App.vue.
-export type Vista = "correos" | "contactos";
+export type Vista = "correos" | "contactos" | "grupos";
