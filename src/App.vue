@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import type { Correo, Cuenta } from "./types";
+import type { Correo, Cuenta, Vista } from "./types";
 import SidebarCuentas from "./components/SidebarCuentas.vue";
 import ListaCorreos from "./components/ListaCorreos.vue";
 import VisorCorreo from "./components/VisorCorreo.vue";
+import VistaContactos from "./components/VistaContactos.vue";
 
 // Cuentas de ejemplo (datos de prueba, sin conexión real).
 // Se pasan como prop a SidebarCuentas.
@@ -18,6 +19,9 @@ const correos = ref<Correo[]>([]);
 
 // Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
 const correoSeleccionado = ref<Correo | null>(null);
+
+// Vista principal activa: "correos" (tres columnas) o "contactos" (panel único).
+const vistaActual = ref<Vista>("correos");
 
 // invoke llama al comando "correos_de_prueba" de Rust y recibe la lista.
 async function cargarCorreos() {
@@ -34,24 +38,40 @@ onMounted(() => {
 function seleccionarCorreo(correo: Correo) {
   correoSeleccionado.value = correo;
 }
+
+// Emits: SidebarCuentas avisa con "cambiarVista" al pulsar una carpeta u opción.
+function cambiarVista(vista: Vista) {
+  vistaActual.value = vista;
+}
 </script>
 
 <template>
-  <!-- Diseño de tres columnas: cuentas/carpetas, lista de correos y visor -->
+  <!-- Diseño de tres columnas: cuentas/carpetas, lista de correos y visor.
+       En contactos, VistaContactos ocupa las columnas central y derecha. -->
   <main class="app">
-    <!-- Props hacia abajo: cuentas -->
-    <SidebarCuentas :cuentas="cuentas" />
-
-    <!-- Props hacia abajo: correos y correo seleccionado.
-         Emits hacia arriba: @seleccionar actualiza el correo seleccionado -->
-    <ListaCorreos
-      :correos="correos"
-      :correo-seleccionado-id="correoSeleccionado?.id ?? null"
-      @seleccionar="seleccionarCorreo"
+    <!-- Props hacia abajo: cuentas y vista actual.
+         Emits hacia arriba: @cambiar-vista actualiza la vista principal -->
+    <SidebarCuentas
+      :cuentas="cuentas"
+      :vista-actual="vistaActual"
+      @cambiar-vista="cambiarVista"
     />
 
-    <!-- Prop hacia abajo: el correo seleccionado (o null) -->
-    <VisorCorreo :correo="correoSeleccionado" />
+    <template v-if="vistaActual === 'correos'">
+      <!-- Props hacia abajo: correos y correo seleccionado.
+           Emits hacia arriba: @seleccionar actualiza el correo seleccionado -->
+      <ListaCorreos
+        :correos="correos"
+        :correo-seleccionado-id="correoSeleccionado?.id ?? null"
+        @seleccionar="seleccionarCorreo"
+      />
+
+      <!-- Prop hacia abajo: el correo seleccionado (o null) -->
+      <VisorCorreo :correo="correoSeleccionado" />
+    </template>
+
+    <!-- Vista de contactos: ocupa la columna central y la derecha -->
+    <VistaContactos v-else />
   </main>
 </template>
 
@@ -95,8 +115,13 @@ body {
   }
 
   .correo,
-  .separador {
+  .separador,
+  .contacto {
     border-color: #4a4a4a !important;
+  }
+
+  .formulario input {
+    border-color: #5a5a5a !important;
   }
 }
 </style>

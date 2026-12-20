@@ -14,3 +14,13 @@ export interface Cuenta {
   nombre: string;
   email: string;
 }
+
+// Contacto coincide con la struct Contacto de src-tauri/src/db.rs.
+export interface Contacto {
+  id: number;
+  nombre: string;
+  email: string;
+}
+
+// Vistas principales que puede mostrar App.vue.
+export type Vista = "correos" | "contactos";

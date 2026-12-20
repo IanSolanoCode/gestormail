@@ -1,4 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod db;
+
+use db::{agregar_contacto, listar_contactos};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -52,7 +55,17 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet, correos_de_prueba])
+        // Al arrancar, abrimos/creamos la base de datos SQLite y la guardamos como estado.
+        .setup(|app| {
+            db::inicializar(app.handle())?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            correos_de_prueba,
+            agregar_contacto,
+            listar_contactos
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -1,18 +1,36 @@
 <script setup lang="ts">
-import type { Cuenta } from "../types";
+import type { Cuenta, Vista } from "../types";
 
 // Estructura del componente:
-// - Recibe por props la lista de cuentas que muestra el padre (App.vue).
-// - Muestra debajo una lista fija de carpetas de ejemplo.
+// - Recibe por props las cuentas y la vista actual que controla App.vue.
+// - Muestra las cuentas, las carpetas y la opción Contactos.
+// - Emite "cambiarVista" cuando se hace clic en una opción navegable.
 
 // Props: datos que el componente padre pasa hacia abajo.
-// En la plantilla se usan directamente por su nombre (cuentas).
-defineProps<{
+const props = defineProps<{
   cuentas: Cuenta[];
+  vistaActual: Vista;
 }>();
 
-// Carpetas de ejemplo; por ahora son estáticas y no navegan a ningún sitio.
-const carpetas = ["Bandeja de entrada", "Favoritos", "Spam", "Enviados"];
+// Emits: eventos que este componente lanza hacia arriba (al padre).
+const emit = defineEmits<{
+  cambiarVista: [vista: Vista];
+}>();
+
+// Opciones de navegación. Solo las que tienen "vista" cambian la vista principal.
+const carpetas: { nombre: string; vista?: Vista }[] = [
+  { nombre: "Bandeja de entrada", vista: "correos" },
+  { nombre: "Favoritos" },
+  { nombre: "Spam" },
+  { nombre: "Enviados" },
+];
+
+// Avisamos al padre de que el usuario quiere cambiar de vista.
+function seleccionarOpcion(vista?: Vista) {
+  if (vista) {
+    emit("cambiarVista", vista);
+  }
+}
 </script>
 
 <template>
@@ -21,7 +39,7 @@ const carpetas = ["Bandeja de entrada", "Favoritos", "Spam", "Enviados"];
       <h2>Cuentas</h2>
       <!-- v-for recorre las cuentas recibidas por props -->
       <ul class="cuentas">
-        <li v-for="cuenta in cuentas" :key="cuenta.id" class="cuenta">
+        <li v-for="cuenta in props.cuentas" :key="cuenta.id" class="cuenta">
           <span class="cuenta-nombre">{{ cuenta.nombre }}</span>
           <span class="cuenta-email">{{ cuenta.email }}</span>
         </li>
@@ -31,8 +49,24 @@ const carpetas = ["Bandeja de entrada", "Favoritos", "Spam", "Enviados"];
     <section>
       <h2>Carpetas</h2>
       <ul class="carpetas">
-        <li v-for="carpeta in carpetas" :key="carpeta" class="carpeta">
-          {{ carpeta }}
+        <!-- Bandeja de entrada vuelve a la vista de correos -->
+        <li
+          v-for="carpeta in carpetas"
+          :key="carpeta.nombre"
+          class="carpeta"
+          :class="{ activa: carpeta.vista === props.vistaActual }"
+          @click="seleccionarOpcion(carpeta.vista)"
+        >
+          {{ carpeta.nombre }}
+        </li>
+
+        <!-- Contactos abre la vista de contactos en el panel principal -->
+        <li
+          class="carpeta"
+          :class="{ activa: props.vistaActual === 'contactos' }"
+          @click="seleccionarOpcion('contactos')"
+        >
+          Contactos
         </li>
       </ul>
     </section>
@@ -87,5 +121,11 @@ ul {
 
 .carpeta:hover {
   background-color: rgba(100, 108, 255, 0.12);
+}
+
+/* Resalta la carpeta u opción que corresponde a la vista actual */
+.carpeta.activa {
+  background-color: rgba(100, 108, 255, 0.2);
+  font-weight: 600;
 }
 </style>
