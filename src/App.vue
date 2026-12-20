@@ -1,84 +1,66 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import type { Correo, Cuenta } from "./types";
+import SidebarCuentas from "./components/SidebarCuentas.vue";
+import ListaCorreos from "./components/ListaCorreos.vue";
+import VisorCorreo from "./components/VisorCorreo.vue";
 
-// Interface que coincide con la struct Correo de Rust.
-// Tauri convierte el JSON que devuelve Rust a objetos con esta forma.
-interface Correo {
-  id: number;
-  remitente: string;
-  asunto: string;
-  leido: boolean;
-}
+// Cuentas de ejemplo (datos de prueba, sin conexión real).
+// Se pasan como prop a SidebarCuentas.
+const cuentas = ref<Cuenta[]>([
+  { id: 1, nombre: "Ana García", email: "ana.garcia@ejemplo.com" },
+  { id: 2, nombre: "Trabajo", email: "trabajo@ejemplo.com" },
+]);
 
-// Lista reactiva donde guardaremos los correos que lleguen desde Rust.
+// Lista reactiva con los correos que llegan desde Rust.
 const correos = ref<Correo[]>([]);
 
-// invoke llama al comando "correos_de_prueba" registrado en lib.rs
-// y espera a que Rust devuelva la lista de correos.
+// Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
+const correoSeleccionado = ref<Correo | null>(null);
+
+// invoke llama al comando "correos_de_prueba" de Rust y recibe la lista.
 async function cargarCorreos() {
   correos.value = await invoke<Correo[]>("correos_de_prueba");
 }
 
-// onMounted se ejecuta una vez que el componente ya está en pantalla,
-// así que pedimos los correos al arrancar la aplicación.
+// onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
   cargarCorreos();
 });
+
+// Emits: ListaCorreos avisa con "seleccionar" cuando el usuario hace clic
+// en una fila; aquí guardamos ese correo para mostrarlo en VisorCorreo.
+function seleccionarCorreo(correo: Correo) {
+  correoSeleccionado.value = correo;
+}
 </script>
 
 <template>
-  <main class="bandeja">
-    <h1>Bandeja de entrada</h1>
+  <!-- Diseño de tres columnas: cuentas/carpetas, lista de correos y visor -->
+  <main class="app">
+    <!-- Props hacia abajo: cuentas -->
+    <SidebarCuentas :cuentas="cuentas" />
 
-    <!-- v-for recorre cada correo de la lista y crea una fila por cada uno.
-         :key ayuda a Vue a identificar cada elemento de forma única. -->
-    <ul class="lista">
-      <li
-        v-for="correo in correos"
-        :key="correo.id"
-        class="correo"
-        :class="{ 'no-leido': !correo.leido }"
-      >
-        <span class="remitente">{{ correo.remitente }}</span>
-        <span class="asunto">{{ correo.asunto }}</span>
-      </li>
-    </ul>
+    <!-- Props hacia abajo: correos y correo seleccionado.
+         Emits hacia arriba: @seleccionar actualiza el correo seleccionado -->
+    <ListaCorreos
+      :correos="correos"
+      :correo-seleccionado-id="correoSeleccionado?.id ?? null"
+      @seleccionar="seleccionarCorreo"
+    />
+
+    <!-- Prop hacia abajo: el correo seleccionado (o null) -->
+    <VisorCorreo :correo="correoSeleccionado" />
   </main>
 </template>
 
 <style scoped>
-.bandeja {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 2rem 1rem;
-}
-
-.lista {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.correo {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid #d0d0d0;
-}
-
-/* Los correos no leídos se muestran en negrita */
-.no-leido {
-  font-weight: 700;
-}
-
-.remitente {
-  font-size: 0.95rem;
-}
-
-.asunto {
-  font-size: 0.85rem;
+.app {
+  display: grid;
+  grid-template-columns: 220px 320px 1fr;
+  height: 100vh;
+  text-align: left;
 }
 </style>
 
@@ -93,14 +75,28 @@ onMounted(() => {
   -moz-osx-font-smoothing: grayscale;
 }
 
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     color: #f6f6f6;
     background-color: #2f2f2f;
   }
 
-  .correo {
-    border-bottom-color: #4a4a4a;
+  .sidebar,
+  .lista-correos {
+    border-color: #4a4a4a !important;
+  }
+
+  .correo,
+  .separador {
+    border-color: #4a4a4a !important;
   }
 }
 </style>
