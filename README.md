@@ -12,15 +12,14 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 - **Contactos** guardados en SQLite (agregar y listar, con aviso si el email ya existe).
 - **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
 - **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.
-- **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos y un resumen de envío simulado.
+- **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos, selección de adjuntos con el diálogo del sistema (solo se guardan las rutas y se muestra su tamaño) y un resumen de envío simulado.
 - Documentación interna del proyecto en [`AGENTS.md`](AGENTS.md) y [`docs/PROGRESO.md`](docs/PROGRESO.md).
 
 ## Funciones planeadas
 
-- Adjuntar archivos con el selector de Tauri.
 - Conectar una cuenta real de Gmail (OAuth2, IMAP y SMTP, con credenciales en el almacén seguro del sistema).
 - Leer correos reales, marcar como leído y gestionar favoritos reflejados en el buzón.
-- Envío real de correos (limpiando el formulario solo tras un envío correcto).
+- Envío real de correos, incluidos los adjuntos seleccionados (limpiando el formulario solo tras un envío correcto).
 - Soporte para Microsoft y Yahoo.
 - Publicar ejecutable e instalador en GitHub Releases.
 

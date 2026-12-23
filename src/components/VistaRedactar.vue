@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import type { Contacto, Cuenta, Grupo, Plantilla } from "../types";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
 import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
 
 // Estructura del componente:
@@ -27,7 +28,11 @@ interface Resumen {
   emails: string[];
   asunto: string;
   cuerpo: string;
+  adjuntos: string[];
 }
+
+// Límite habitual de Gmail: solo avisamos, no bloqueamos el envío.
+const LIMITE_ADJUNTOS = 25 * 1024 * 1024;
 
 // --- Datos que se cargan de Rust ---
 const contactos = ref<Contacto[]>([]);
@@ -53,8 +58,27 @@ const valores = ref<Record<string, string>>({});
 const asunto = ref("");
 const cuerpo = ref("");
 
+// Adjuntos elegidos: por ahora solo guardamos nombre, ruta y tamaño.
+const adjuntos = ref<Adjunto[]>([]);
+
 const error = ref("");
 const resumen = ref<Resumen | null>(null);
+
+// Tamaño total de los adjuntos en bytes.
+const tamanoTotalAdjuntos = computed(() =>
+  adjuntos.value.reduce((total, adjunto) => total + adjunto.tamano, 0),
+);
+
+// Convierte bytes a un texto legible en B, KB o MB.
+function formatearTamano(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 // Cuenta de origen seleccionada en el select "Desde".
 const cuentaOrigen = computed(
@@ -256,6 +280,52 @@ function alEscribirMarcador(marcador: string, evento: Event) {
   actualizarCamposDesdeMarcadores();
 }
 
+// --- Adjuntos ---
+
+// Abre el selector del sistema y añade a la lista las rutas elegidas.
+// Solo pedimos los metadatos a Rust (info_archivo); no leemos el archivo.
+async function adjuntarArchivos() {
+  error.value = "";
+
+  try {
+    const seleccion = await open({
+      multiple: true,
+      title: "Seleccionar archivos",
+    });
+
+    // Si el usuario cancela, open() devuelve null y no hacemos nada.
+    if (!seleccion) {
+      return;
+    }
+
+    const rutas = Array.isArray(seleccion) ? seleccion : [seleccion];
+
+    for (const ruta of rutas) {
+      // Evitamos repetir rutas que ya están en la lista.
+      if (adjuntos.value.some((a) => a.ruta === ruta)) {
+        continue;
+      }
+
+      try {
+        const info = await invoke<Adjunto>("info_archivo", { ruta });
+        if (!adjuntos.value.some((a) => a.ruta === info.ruta)) {
+          adjuntos.value.push(info);
+        }
+      } catch (e) {
+        // Si un archivo falla, mostramos el error y seguimos con los demás.
+        error.value = String(e);
+      }
+    }
+  } catch (e) {
+    error.value = String(e);
+  }
+}
+
+// Quita un adjunto de la lista (solo de la lista, no del disco).
+function quitarAdjunto(ruta: string) {
+  adjuntos.value = adjuntos.value.filter((a) => a.ruta !== ruta);
+}
+
 // --- Envío (simulado) ---
 
 // Botón "Enviar": valida, reutiliza destinatariosUnicos (sin volver a llamar
@@ -286,6 +356,8 @@ function enviar() {
     emails,
     asunto: asunto.value,
     cuerpo: cuerpo.value,
+    // En el resumen solo incluimos los nombres de los adjuntos.
+    adjuntos: adjuntos.value.map((a) => a.nombre),
   };
 }
 </script>
@@ -417,6 +489,46 @@ function enviar() {
         ></textarea>
       </label>
 
+      <!-- Adjuntos: solo guardamos la lista de rutas elegidas -->
+      <div class="campo adjuntos">
+        <div class="cabecera-adjuntos">
+          <span>Adjuntos</span>
+          <button type="button" class="btn-adjuntar" @click="adjuntarArchivos">
+            Adjuntar archivos
+          </button>
+        </div>
+
+        <ul v-if="adjuntos.length" class="lista-adjuntos">
+          <li
+            v-for="adjunto in adjuntos"
+            :key="adjunto.ruta"
+            class="adjunto"
+          >
+            <span class="adjunto-nombre">{{ adjunto.nombre }}</span>
+            <span class="adjunto-tamano">
+              {{ formatearTamano(adjunto.tamano) }}
+            </span>
+            <button
+              type="button"
+              class="adjunto-quitar"
+              title="Quitar adjunto"
+              @click="quitarAdjunto(adjunto.ruta)"
+            >
+              x
+            </button>
+          </li>
+        </ul>
+
+        <p class="conteo-adjuntos">
+          {{ adjuntos.length }} adjuntos · {{ formatearTamano(tamanoTotalAdjuntos) }}
+        </p>
+
+        <!-- Aviso si se supera el límite habitual de Gmail (no bloquea) -->
+        <p v-if="tamanoTotalAdjuntos > LIMITE_ADJUNTOS" class="aviso-limite">
+          Los adjuntos superan los 25 MB (límite habitual de Gmail).
+        </p>
+      </div>
+
       <p v-if="error" class="error">{{ error }}</p>
 
       <div class="acciones">
@@ -434,6 +546,10 @@ function enviar() {
         <p><strong>Asunto:</strong> {{ resumen.asunto }}</p>
         <p><strong>Cuerpo:</strong></p>
         <pre class="resumen-cuerpo">{{ resumen.cuerpo }}</pre>
+        <p>
+          <strong>Adjuntos:</strong>
+          {{ resumen.adjuntos.length ? resumen.adjuntos.join(", ") : "Ninguno" }}
+        </p>
       </div>
     </div>
   </section>
@@ -527,6 +643,82 @@ textarea {
 .agregar-destinatarios select,
 .agregar-destinatarios input {
   flex: 1 1 180px;
+}
+
+.cabecera-adjuntos {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.btn-adjuntar {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid #646cff;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background-color: transparent;
+}
+
+.btn-adjuntar:hover {
+  background-color: rgba(100, 108, 255, 0.12);
+}
+
+.lista-adjuntos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.adjunto {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid #d0d0d0;
+}
+
+.adjunto-nombre {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.adjunto-tamano {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.adjunto-quitar {
+  border: none;
+  border-radius: 999px;
+  width: 1.4rem;
+  height: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  background-color: transparent;
+}
+
+.adjunto-quitar:hover {
+  background-color: rgba(211, 58, 58, 0.2);
+}
+
+.conteo-adjuntos {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+
+.aviso-limite {
+  margin: 0.25rem 0 0;
+  color: #c27a00;
+  font-size: 0.85rem;
+  font-weight: 600;
 }
 
 .conteo {

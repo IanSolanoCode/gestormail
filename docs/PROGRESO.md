@@ -24,18 +24,18 @@ Estado del proyecto a 22 de diciembre de 2026. Todo lo descrito aquí correspond
   - Destinatarios en chips: desde un contacto, desde un grupo o email escrito a mano con validación de formato.
   - Plantilla opcional que copia asunto y cuerpo y genera inputs por marcador; asunto y cuerpo editables a mano.
   - Contador en vivo de destinatarios únicos (`computed`) y detalle desplegable con los emails.
-  - Botón "Enviar" que **todavía no envía nada**: valida y muestra un resumen en pantalla.
+  - **Adjuntos**: botón "Adjuntar archivos" que abre el selector del sistema con el plugin oficial de diálogos (`open()` con `multiple: true`). Por cada ruta elegida se llama al comando Rust `info_archivo` para obtener nombre y tamaño; se muestran nombre, tamaño legible (B/KB/MB), botón para quitar, número de adjuntos y tamaño total, con aviso (sin bloquear) si se superan 25 MB. Todavía no se lee ni se envía ningún archivo: solo se guardan las rutas elegidas.
+  - Botón "Enviar" que **todavía no envía nada**: valida y muestra un resumen en pantalla (incluye los nombres de los adjuntos).
 - **Documentación**: `AGENTS.md`, `docs/PROGRESO.md` y `README.md`.
 
 ## Pendiente (orden sugerido)
 
-1. **Adjuntar archivos** con el selector de archivos de Tauri (por ahora solo guardar la lista de adjuntos; no enviar).
-2. **Conectar una cuenta real de Gmail**: OAuth2, IMAP y SMTP, guardando las credenciales en el almacén seguro del sistema.
-3. **Leer correos reales** de la cuenta conectada en lugar de `correos_de_prueba`.
-4. **Marcar como leído y favoritos** reflejados en el buzón real.
-5. **Envío real**: enviar desde "Redactar" con la cuenta de origen y limpiar los campos solo tras un envío exitoso.
-6. **Microsoft y Yahoo** como proveedores adicionales.
-7. **Ejecutable e instalador** publicados en GitHub Releases.
+1. **Conectar una cuenta real de Gmail**: OAuth2, IMAP y SMTP, guardando las credenciales en el almacén seguro del sistema.
+2. **Leer correos reales** de la cuenta conectada en lugar de `correos_de_prueba`.
+3. **Marcar como leído y favoritos** reflejados en el buzón real.
+4. **Envío real**: enviar desde "Redactar" con la cuenta de origen, leer y adjuntar de verdad los archivos elegidos, y limpiar los campos solo tras un envío exitoso.
+5. **Microsoft y Yahoo** como proveedores adicionales.
+6. **Ejecutable e instalador** publicados en GitHub Releases.
 
 ## Decisiones de diseño tomadas y su motivo
 
@@ -65,3 +65,4 @@ Estado del proyecto a 22 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-20 — Plantillas y marcadores**: tabla y comandos de plantillas, `utils/marcadores.ts`, `VistaPlantillas` con modos y `v-pre`, commit.
 - **2026-12-20 — Redactar y contador en vivo**: `VistaRedactar` con chips, plantillas, `Map` de miembros y `computed` de destinatarios únicos (commit `f71b411`, todavía sin envío real).
 - **2026-12-22 — Documentación**: creación de `AGENTS.md`, `docs/PROGRESO.md` y `README.md` a partir del código real.
+- **2026-12-22 — Adjuntos (selección)**: plugin `tauri-plugin-dialog` (`dialog:default`), comando `info_archivo`, interface `Adjunto` y sección "Adjuntos" en "Redactar" con selector múltiple, tamaños legibles, total y aviso de 25 MB; sin leer ni enviar archivos todavía.

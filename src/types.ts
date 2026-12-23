@@ -38,6 +38,13 @@ export interface Plantilla {
   cuerpo: string;
 }
 
+// Adjunto elegido con el selector de archivos (coincide con InfoArchivo de lib.rs).
+export interface Adjunto {
+  nombre: string;
+  ruta: string;
+  tamano: number;
+}
+
 // Vistas principales que puede mostrar App.vue.
 export type Vista =
   | "correos"

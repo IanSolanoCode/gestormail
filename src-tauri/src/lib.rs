@@ -52,12 +52,50 @@ fn correos_de_prueba() -> Vec<Correo> {
 
 #[tauri::command]
 fn greet(name: &str) -> String {
-    format!("¡Hola, {}! Bienvenido a Gestormail, saludo desde Rust.", name)
+    format!(
+        "¡Hola, {}! Bienvenido a Gestormail, saludo desde Rust.",
+        name
+    )
+}
+
+// Datos básicos de un archivo elegido como adjunto.
+// rename_all = "camelCase" mantiene los nombres iguales en Rust y en Vue.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoArchivo {
+    nombre: String,
+    ruta: String,
+    tamano: u64,
+}
+
+// Devuelve nombre, ruta y tamaño en bytes de un archivo.
+// Solo lee sus metadatos; todavía no abre ni lee el contenido.
+#[tauri::command]
+fn info_archivo(ruta: String) -> Result<InfoArchivo, String> {
+    let metadata = std::fs::metadata(&ruta)
+        .map_err(|e| format!("No se pudo leer el archivo '{ruta}': {e}"))?;
+
+    if !metadata.is_file() {
+        return Err(format!("La ruta '{ruta}' no es un archivo"));
+    }
+
+    let nombre = std::path::Path::new(&ruta)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("No se pudo obtener el nombre del archivo '{ruta}'"))?
+        .to_string();
+
+    Ok(InfoArchivo {
+        nombre,
+        ruta,
+        tamano: metadata.len(),
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // Al arrancar, abrimos/creamos la base de datos SQLite y la guardamos como estado.
         .setup(|app| {
@@ -77,7 +115,8 @@ pub fn run() {
             crear_plantilla,
             listar_plantillas,
             actualizar_plantilla,
-            eliminar_plantilla
+            eliminar_plantilla,
+            info_archivo
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

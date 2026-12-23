@@ -1,5 +1,5 @@
 // Módulo de base de datos local (SQLite) para Gestormail.
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -58,8 +58,8 @@ pub fn inicializar(app: &AppHandle) -> Result<(), String> {
             .map_err(|e| format!("No se pudo crear la carpeta de datos: {e}"))?;
     }
 
-    let conexion = Connection::open(&ruta)
-        .map_err(|e| format!("No se pudo abrir la base de datos: {e}"))?;
+    let conexion =
+        Connection::open(&ruta).map_err(|e| format!("No se pudo abrir la base de datos: {e}"))?;
 
     // SQLite trae las claves foráneas desactivadas por defecto y el ajuste
     // es por conexión, así que lo activamos nada más abrirla.
@@ -298,10 +298,7 @@ pub fn crear_grupo(estado: State<'_, EstadoDb>, nombre: String) -> Result<Grupo,
         .lock()
         .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
 
-    let resultado = conexion.execute(
-        "INSERT INTO grupos (nombre) VALUES (?1)",
-        params![&nombre],
-    );
+    let resultado = conexion.execute("INSERT INTO grupos (nombre) VALUES (?1)", params![&nombre]);
 
     match resultado {
         Ok(_) => Ok(Grupo {

@@ -38,16 +38,19 @@ src/
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
                           y sección "Probar la plantilla" con marcadores y vista previa.
     VistaRedactar.vue     Redacción: Desde, chips de destinatarios (contacto, grupo o email a mano),
-                          plantilla con marcadores, contador de destinatarios únicos y resumen simulado.
+                          plantilla con marcadores, contador de destinatarios únicos, adjuntos
+                          (selector del sistema; solo se guardan las rutas y metadatos) y resumen simulado.
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
-  Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, serde, serde_json, rusqlite (bundled).
+  Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
+                          rusqlite (bundled).
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
-  capabilities/default.json  Permisos de Tauri.
+  capabilities/default.json  Permisos de Tauri: core:default, opener:default y dialog:default.
   src/main.rs             Entrada del binario; llama a gestormail_lib::run().
-  src/lib.rs              run(): plugin opener, setup que inicializa la BD, generate_handler con todos los comandos,
-                          y struct Correo + comandos de prueba correos_de_prueba y greet.
+  src/lib.rs              run(): plugins dialog y opener, setup que inicializa la BD, generate_handler con todos
+                          los comandos, structs Correo/InfoArchivo + comandos de prueba correos_de_prueba, greet
+                          e info_archivo (metadatos de un archivo para adjuntos).
   src/db.rs               Todo lo de SQLite: EstadoDb(Mutex<Connection>), inicializar(), structs Contacto, Grupo
                           (camelCase) y Plantilla, y los comandos de contactos, grupos y plantillas.
   icons/, build.rs        Iconos y script de build de Tauri.
@@ -55,7 +58,9 @@ src-tauri/
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`.
+
+Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto.
 
 Detalles de la base de datos:
 
