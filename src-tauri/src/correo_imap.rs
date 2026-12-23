@@ -4,9 +4,10 @@
 // Seguridad: el access token se recibe en memoria desde google_auth y se usa
 // solo para autenticar la conexión. Nunca se registra ni se devuelve a Vue.
 
-use async_imap::types::{Name, NameAttribute};
+use async_imap::types::{Fetch, Flag, Name, NameAttribute};
 use async_imap::Authenticator;
 use futures_util::TryStreamExt;
+use mail_parser::MessageParser;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,20 @@ pub struct Carpeta {
     pub nombre: String,
     pub ruta_imap: String,
     pub tipo: String,
+}
+
+// Resumen de un correo para la lista de la bandeja (solo cabeceras y banderas).
+// Los campos compuestos viajan a Vue en camelCase (remitenteEmail).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorreoResumen {
+    pub uid: u32,
+    pub remitente: String,
+    pub remitente_email: String,
+    pub asunto: String,
+    pub fecha: String,
+    pub leido: bool,
+    pub favorito: bool,
 }
 
 // Autenticador SASL XOAUTH2 según la documentación de Gmail:
@@ -191,6 +206,143 @@ fn construir_carpetas(nombres: Vec<Name>) -> Vec<Carpeta> {
     carpetas
 }
 
+// Convierte un FETCH en un CorreoResumen. Las cabeceras se decodifican con
+// mail-parser (palabras =?UTF-8?...?=, direcciones, fechas). Nunca se registran
+// ni se incluyen en errores el remitente ni el asunto.
+fn resumir_correo(fetch: &Fetch) -> Option<CorreoResumen> {
+    let uid = fetch.uid?;
+
+    let mut leido = false;
+    let mut favorito = false;
+    for bandera in fetch.flags() {
+        match bandera {
+            Flag::Seen => leido = true,
+            Flag::Flagged => favorito = true,
+            _ => {}
+        }
+    }
+
+    // INTERNALDATE como fecha de reserva si no se puede interpretar Date.
+    let fecha_interna = fetch
+        .internal_date()
+        .map(|fecha| fecha.to_rfc3339())
+        .unwrap_or_default();
+
+    let cabeceras = fetch.header().unwrap_or(&[]);
+    let mensaje = MessageParser::new().parse(cabeceras);
+
+    let mut asunto = "(sin asunto)".to_string();
+    let mut remitente = "(sin remitente)".to_string();
+    let mut remitente_email = String::new();
+    let mut fecha = fecha_interna;
+
+    if let Some(mensaje) = mensaje.as_ref() {
+        // Asunto decodificado; si está vacío, texto por defecto.
+        if let Some(texto) = mensaje.subject() {
+            let texto = texto.trim();
+            if !texto.is_empty() {
+                asunto = texto.to_string();
+            }
+        }
+
+        // Primer buzón del From: nombre si existe; si no, su email.
+        if let Some(lista) = mensaje.from() {
+            if let Some(buzon) = lista.mailboxes().next() {
+                if let Some(email) = buzon.address() {
+                    remitente_email = email.to_string();
+                }
+                if let Some(nombre) = buzon.name() {
+                    let nombre = nombre.trim();
+                    if !nombre.is_empty() {
+                        remitente = nombre.to_string();
+                    }
+                }
+                if remitente == "(sin remitente)" && !remitente_email.is_empty() {
+                    remitente = remitente_email.clone();
+                }
+            }
+        }
+
+        // Fecha de la cabecera Date en ISO 8601; si falta, queda INTERNALDATE.
+        if let Some(fecha_cabecera) = mensaje.date() {
+            fecha = fecha_cabecera.to_rfc3339();
+        }
+    }
+
+    Some(CorreoResumen {
+        uid,
+        remitente,
+        remitente_email,
+        asunto,
+        fecha,
+        leido,
+        favorito,
+    })
+}
+
+// Abre la carpeta en solo lectura (EXAMINE), busca los UIDs y pide solo las
+// cabeceras necesarias con BODY.PEEK para no marcar nada como leído.
+async fn obtener_correos(
+    sesion: &mut async_imap::Session<TlsStream<TcpStream>>,
+    ruta_imap: &str,
+    limite: u32,
+) -> Result<Vec<CorreoResumen>, String> {
+    if limite == 0 {
+        return Ok(Vec::new());
+    }
+
+    // EXAMINE abre la carpeta en modo solo lectura (no cambia \Seen ni \Recent).
+    sesion.examine(ruta_imap).await.map_err(|e| {
+        format!("No se pudo abrir la carpeta '{ruta_imap}' en modo de solo lectura: {e}")
+    })?;
+
+    // Buscamos todos los UIDs y nos quedamos con los `limite` más altos
+    // (en Gmail los UIDs más altos son los mensajes más recientes).
+    let encontrados = sesion
+        .uid_search("ALL")
+        .await
+        .map_err(|e| format!("No se pudieron buscar los correos de la carpeta: {e}"))?;
+
+    let mut uids: Vec<u32> = encontrados.into_iter().collect();
+    uids.sort_unstable();
+
+    if uids.is_empty() {
+        // Carpeta vacía: lista vacía, no es un error.
+        return Ok(Vec::new());
+    }
+
+    let inicio = uids.len().saturating_sub(limite as usize);
+    let seleccionados = &uids[inicio..];
+    let conjunto_uids = seleccionados
+        .iter()
+        .map(|uid| uid.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+
+    // Pedimos UID, banderas, fecha interna y solo From/Subject/Date de la
+    // cabecera, usando BODY.PEEK para no marcar como leído.
+    let consulta = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])";
+    let mut flujo = sesion
+        .uid_fetch(&conjunto_uids, consulta)
+        .await
+        .map_err(|e| format!("No se pudieron pedir las cabeceras de los correos: {e}"))?;
+
+    let mut correos = Vec::new();
+    while let Some(fetch) = flujo
+        .try_next()
+        .await
+        .map_err(|e| format!("Error al leer las cabeceras de los correos: {e}"))?
+    {
+        if let Some(resumen) = resumir_correo(&fetch) {
+            correos.push(resumen);
+        }
+    }
+
+    // Del más nuevo al más antiguo (UID mayor primero).
+    correos.sort_by(|a, b| b.uid.cmp(&a.uid));
+    Ok(correos)
+}
+
 // Comando Tauri: lista las carpetas reales de una cuenta de Gmail conectada.
 #[tauri::command]
 pub async fn listar_carpetas(
@@ -227,6 +379,38 @@ pub async fn listar_carpetas(
     .await;
 
     // 5. Cerramos la sesión IMAP correctamente aunque la lista haya fallado.
+    let _ = sesion.logout().await;
+
+    resultado
+}
+
+// Comando Tauri: lista los últimos `limite` correos de una carpeta (solo
+// cabeceras, sin cuerpos ni adjuntos). La carpeta se abre en solo lectura.
+#[tauri::command]
+pub async fn listar_correos(
+    app: AppHandle,
+    estado: State<'_, EstadoDb>,
+    tokens: State<'_, EstadoTokens>,
+    cuenta_id: i64,
+    ruta_imap: String,
+    limite: u32,
+) -> Result<Vec<CorreoResumen>, String> {
+    // 1. Cuenta de Gmail conectada.
+    let cuenta = db::obtener_cuenta(&estado, cuenta_id)?;
+    if cuenta.proveedor != "gmail" {
+        return Err("Por ahora solo se admiten cuentas de Gmail.".to_string());
+    }
+
+    // 2. Access token válido (desde memoria o renovado).
+    let access_token = google_auth::obtener_access_token(&app, &tokens, &cuenta).await?;
+
+    // 3. Conexión TLS + XOAUTH2.
+    let mut sesion = conectar_y_autenticar(&cuenta.email, &access_token).await?;
+
+    // 4. EXAMINE + UID SEARCH + UID FETCH con BODY.PEEK.
+    let resultado = obtener_correos(&mut sesion, &ruta_imap, limite).await;
+
+    // 5. LOGOUT siempre, aunque la consulta haya fallado.
     let _ = sesion.logout().await;
 
     resultado

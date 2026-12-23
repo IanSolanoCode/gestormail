@@ -3,7 +3,7 @@ mod correo_imap;
 mod db;
 mod google_auth;
 
-use correo_imap::listar_carpetas;
+use correo_imap::{listar_carpetas, listar_correos};
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
     crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, listar_contactos,
@@ -11,48 +11,6 @@ use db::{
 };
 use google_auth::conectar_cuenta_gmail;
 use serde::Serialize;
-
-#[derive(Serialize)]
-struct Correo {
-    id: u32,
-    remitente: String,
-    asunto: String,
-    leido: bool,
-    cuerpo: String,
-}
-
-#[tauri::command]
-fn correos_de_prueba() -> Vec<Correo> {
-    vec![
-        Correo {
-            id: 1,
-            remitente: String::from("ana.garcia@ejemplo.com"),
-            asunto: String::from("Bienvenida a Gestormail"),
-            leido: false,
-            cuerpo: String::from(
-                "Hola, te damos la bienvenida a Gestormail. Este es un correo de prueba para que veas cómo se muestra el cuerpo del mensaje en el visor.",
-            ),
-        },
-        Correo {
-            id: 2,
-            remitente: String::from("soporte@ejemplo.com"),
-            asunto: String::from("Tu pedido ha sido enviado"),
-            leido: true,
-            cuerpo: String::from(
-                "Tu pedido ya está en camino. Recibirás una notificación cuando llegue a tu domicilio. Gracias por confiar en nosotros.",
-            ),
-        },
-        Correo {
-            id: 3,
-            remitente: String::from("boletin@ejemplo.com"),
-            asunto: String::from("Novedades de la semana"),
-            leido: false,
-            cuerpo: String::from(
-                "Estas son las novedades de la semana: nuevos artículos, ofertas especiales y consejos para organizar mejor tu correo.",
-            ),
-        },
-    ]
-}
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -110,7 +68,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            correos_de_prueba,
             agregar_contacto,
             listar_contactos,
             crear_grupo,
@@ -126,7 +83,8 @@ pub fn run() {
             conectar_cuenta_gmail,
             listar_cuentas,
             eliminar_cuenta,
-            listar_carpetas
+            listar_carpetas,
+            listar_correos
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Correo, Cuenta, Vista } from "./types";
 import SidebarCuentas from "./components/SidebarCuentas.vue";
@@ -15,19 +15,19 @@ import VistaCuentas from "./components/VistaCuentas.vue";
 // App.vue es la única fuente de verdad y las pasa por props a las vistas.
 const cuentas = ref<Cuenta[]>([]);
 
-// Lista reactiva con los correos que llegan desde Rust.
+// Cuenta activa para la bandeja: por ahora, la primera cuenta conectada.
+const cuentaActiva = computed(() => cuentas.value[0] ?? null);
+
+// Lista reactiva con los correos reales de la bandeja de entrada.
 const correos = ref<Correo[]>([]);
+const cargandoCorreos = ref(false);
+const errorCorreos = ref("");
 
 // Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
 const correoSeleccionado = ref<Correo | null>(null);
 
 // Vista principal activa: "correos" (tres columnas) o "contactos" (panel único).
 const vistaActual = ref<Vista>("correos");
-
-// invoke llama al comando "correos_de_prueba" de Rust y recibe la lista.
-async function cargarCorreos() {
-  correos.value = await invoke<Correo[]>("correos_de_prueba");
-}
 
 // Carga las cuentas conectadas desde Rust (listar_cuentas).
 // Se llama al montar y cuando VistaCuentas avisa de un alta o baja.
@@ -39,9 +39,55 @@ async function cargarCuentas() {
   }
 }
 
+// Pide a Rust las cabeceras de los últimos 50 correos de INBOX de la cuenta activa.
+async function cargarCorreos() {
+  if (!cuentaActiva.value) {
+    correos.value = [];
+    correoSeleccionado.value = null;
+    errorCorreos.value = "";
+    return;
+  }
+
+  cargandoCorreos.value = true;
+  errorCorreos.value = "";
+
+  try {
+    const lista = await invoke<Correo[]>("listar_correos", {
+      cuentaId: cuentaActiva.value.id,
+      rutaImap: "INBOX",
+      limite: 50,
+    });
+    correos.value = lista;
+
+    // Si el correo seleccionado ya no está en la lista, quitamos la selección.
+    if (
+      correoSeleccionado.value &&
+      !lista.some((c) => c.uid === correoSeleccionado.value?.uid)
+    ) {
+      correoSeleccionado.value = null;
+    }
+  } catch (e) {
+    correos.value = [];
+    correoSeleccionado.value = null;
+    errorCorreos.value = String(e);
+  } finally {
+    cargandoCorreos.value = false;
+  }
+}
+
+// Carga la bandeja cuando se entra en la vista de correos o cambia la cuenta activa.
+watch(
+  [() => cuentaActiva.value?.id ?? null, vistaActual],
+  ([, vista]) => {
+    if (vista === "correos") {
+      cargarCorreos();
+    }
+  },
+  { immediate: true },
+);
+
 // onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
-  cargarCorreos();
   cargarCuentas();
 });
 
@@ -73,8 +119,12 @@ function cambiarVista(vista: Vista) {
            Emits hacia arriba: @seleccionar actualiza el correo seleccionado -->
       <ListaCorreos
         :correos="correos"
-        :correo-seleccionado-id="correoSeleccionado?.id ?? null"
+        :correo-seleccionado-uid="correoSeleccionado?.uid ?? null"
+        :cargando="cargandoCorreos"
+        :error="errorCorreos"
+        :hay-cuenta="cuentaActiva !== null"
         @seleccionar="seleccionarCorreo"
+        @actualizar="cargarCorreos"
       />
 
       <!-- Prop hacia abajo: el correo seleccionado (o null) -->

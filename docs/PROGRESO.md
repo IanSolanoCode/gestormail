@@ -7,7 +7,7 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
 - **Base del proyecto**: Tauri 2 + Vue 3 + TypeScript + Vite. Repositorio Git con rama `main` y remoto `origin` en GitHub (`IanSolanoCode/gestormail`).
 - **Interfaz de tres columnas**:
   - `SidebarCuentas`: opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos, Spam, Enviados) y opciones Contactos, Grupos y Plantillas. Sin cuentas de ejemplo.
-  - `ListaCorreos` + `VisorCorreo`: correos de ejemplo servidos por el comando Rust `correos_de_prueba` (remitente, asunto, leído, cuerpo). Los no leídos se muestran en negrita; al hacer clic se ven en el visor.
+  - `ListaCorreos` + `VisorCorreo`: bandeja real de Gmail (ver más abajo). Los no leídos se muestran en negrita, los favoritos con estrella y la fecha de forma corta (hoy: hora; este año: día y mes; antes: fecha completa). El visor muestra las cabeceras y "Contenido disponible en el siguiente paso".
   - Navegación entre vistas controlada por `vistaActual` en `App.vue`; las cuentas reales se cargan en `App.vue` con `listar_cuentas` y se pasan por props a `VistaCuentas` y `VistaRedactar`.
 - **Base de datos SQLite local** (`src-tauri/src/db.rs`) con `rusqlite` (`bundled`):
   - Archivo `gestormail.db` en `app_data_dir` (fuera del repo).
@@ -44,12 +44,17 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
   - El tipo de carpeta se deduce de los atributos IMAP (`\Inbox`/INBOX, `\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Flagged`, `\All`, `\Important`); el resto es `"etiqueta"`; se ignoran las `\Noselect`. Se hace `LOGOUT` al terminar.
   - `google_auth.rs`: `obtener_access_token` (función interna, no comando) con caché en memoria `EstadoTokens` (`Mutex<HashMap<correo, token + caducidad>>`), margen de renovación de 5 minutos y renovación con el refresh token de `keyring`; ante `invalid_grant` devuelve "La sesión de Google caducó. Elimina la cuenta y vuelve a conectarla.".
   - **Corrección del almacén de credenciales**: `keyring = { version = "3", features = ["windows-native"] }` para usar el Administrador de credenciales de Windows de forma persistente (la versión 3 sin features usa un almacén mock en memoria). `guardar_refresh_token` verifica leyendo de vuelta y devuelve "No se pudo guardar la sesión de forma segura en este equipo." si falla o no coincide.
-  - Todavía no se descargan correos.
+  - Todavía no se descargan correos (cuerpos).
+- **Bandeja de entrada real (solo cabeceras)**:
+  - `correo_imap.rs`: comando `listar_correos(cuenta_id, ruta_imap, limite)` y struct `CorreoResumen` (`uid`, `remitente`, `remitenteEmail`, `asunto`, `fecha` ISO 8601, `leido`, `favorito`, con `camelCase`).
+  - Abre la carpeta con `EXAMINE` (solo lectura), busca los UIDs, pide los últimos `limite` con `UID FETCH` de `UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]`, decodifica con `mail-parser` (palabras codificadas, direcciones y fechas) y hace `LOGOUT` siempre. Si el asunto queda vacío devuelve `"(sin asunto)"`; si `Date` no se puede interpretar usa `INTERNALDATE`; carpeta vacía devuelve lista vacía.
+  - `App.vue`: `cuentaActiva` (por ahora la primera cuenta), `cargarCorreos` con `listar_correos` sobre `"INBOX"` y límite 50, estados "Cargando…" y error en pantalla; recarga al entrar en la vista de correos, al cambiar la cuenta activa o con el botón "Actualizar". Sin cuentas muestra "Conecta una cuenta en Cuentas".
+  - Se eliminó el comando `correos_de_prueba` y sus datos de ejemplo; `VisorCorreo` ya no usa `cuerpo` y muestra el aviso de siguiente paso.
 - **Documentación**: `AGENTS.md`, `docs/PROGRESO.md` y `README.md`.
 
 ## Pendiente (orden sugerido)
 
-1. **Leer correos reales** de la cuenta conectada en lugar de `correos_de_prueba` (IMAP ya conecta y lista carpetas).
+1. **Descargar el cuerpo del correo seleccionado** y mostrarlo en `VisorCorreo` (por ahora aviso de siguiente paso).
 2. **Marcar como leído y favoritos** reflejados en el buzón real.
 3. **SMTP para Gmail** y **envío real**: enviar desde "Redactar" con la cuenta de origen, leer y adjuntar de verdad los archivos elegidos, y limpiar los campos solo tras un envío exitoso.
 4. **Microsoft y Yahoo** como proveedores adicionales.
@@ -72,13 +77,18 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
 - **Access token solo en memoria de Rust (`EstadoTokens`)**: es de corta duración (~1 hora); guardarlo en disco no aporta nada y amplía la superficie de fuga. La caché con `Mutex` y hora de caducidad evita pedir tokens nuevos en cada operación y se renueva con el refresh token cuando falta poco. Ningún comando de Tauri lo devuelve al frontend.
 - **Detección de carpetas por atributos IMAP y no por nombre**: los nombres cambian según el idioma o el proveedor (por ejemplo "[Gmail]/Enviados" frente a "[Gmail]/Sent Mail"); los atributos especiales (`\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Flagged`, `\All`, `\Important`, `\Inbox`) son la información que da el servidor. Solo INBOX se reconoce por su nombre especial de RFC.
 - **Librerías IMAP**: `async-imap` encaja con el runtime tokio que ya usa Tauri; `tokio-rustls` con `ring` y `rustls-native-certs` dan TLS sin OpenSSL validando contra el almacén de certificados del sistema.
+- **`EXAMINE` + `BODY.PEEK` para leer sin modificar el buzón**: `EXAMINE` abre la carpeta en solo lectura y `BODY.PEEK` no activa la bandera `\Seen`; así consultar la bandeja no marca correos como leídos por accidente.
+- **Identificar correos por UID**: el UID es estable dentro de la carpeta (los números de secuencia cambian cuando se borran mensajes); ordenar por UID descendente da los mensajes más nuevos primero sin descargar todo.
+- **Solo cabeceras necesarias**: pedir `FROM SUBJECT DATE` reduce mucho los bytes transferidos frente a descargar el mensaje completo o todos los encabezados.
+- **`mail-parser`**: librería mantenida (Stalwart Labs) que decodifica palabras codificadas MIME (`=?UTF-8?...?=`), direcciones, fechas y charsets con la feature `full_encoding`; evita implementar a mano la decodificación de cabeceras.
 
 ## Problemas conocidos
 
 - En "Redactar", si se edita el asunto o el cuerpo a mano y después se escribe en un input de marcador, los campos se recalculan desde el texto original de la plantilla y esa edición manual se reemplaza.
 - La caché `contactosPorGrupo` de "Redactar" no se invalida si los miembros de un grupo cambian mientras la vista sigue montada; el contador y el resumen podrían quedar desactualizados hasta recargar.
 - No hay pruebas automatizadas (ni unitarias ni de integración) todavía.
-- Ya se pueden conectar y eliminar cuentas de Gmail (OAuth2) desde la interfaz, pero todavía no se leen ni se envían correos reales; los correos de la bandeja siguen siendo de ejemplo.
+- La bandeja ya muestra cabeceras reales de Gmail, pero el visor todavía no muestra el cuerpo ("Contenido disponible en el siguiente paso") y no se envían correos.
+- La bandeja usa siempre la primera cuenta conectada (`cuentaActiva`) y la carpeta `INBOX`; aún no hay selector de cuenta ni de carpeta para la lista.
 - Para conectar Gmail hace falta colocar `google_client.json` (cliente OAuth de escritorio) en `app_data_dir`; si falta, el comando devuelve un error claro. Si el usuario ya autorizó la app y Google no devuelve `refresh_token`, hay que revocar el acceso en la cuenta de Google y reintentar.
 - La sección "Ajustes de la cuenta" es solo un espacio reservado ("Próximamente").
 - La sección "Carpetas de Gmail" de `VistaCuentas.vue` es una prueba temporal; está pensada para sustituirse cuando la bandeja use carpetas reales.
@@ -100,3 +110,4 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-23 — Gestión de cuentas**: `VistaCuentas.vue` con modos `ninguno`/`ver`/`confirmando`, alta y baja de cuentas con confirmación en pantalla, `App.vue` carga las cuentas reales y las reparte por props, barra lateral limpia con opción "Cuentas" y `VistaRedactar` con aviso y Enviar deshabilitado si no hay cuentas.
 - **2026-12-23 — IMAP de Gmail (listar carpetas)**: `correo_imap.rs` con TLS y XOAUTH2, comando `listar_carpetas` con detección de tipo por atributos IMAP, caché de access token solo en memoria (`EstadoTokens`) con renovación vía refresh token, botón temporal "Cargar carpetas" en `VistaCuentas`. Sin descargar correos todavía.
 - **2026-12-23 — Arreglo del almacén de credenciales de Windows**: `keyring` pasa a tener la feature `windows-native` (antes usaba el mock en memoria y el refresh token se perdía al reiniciar); `guardar_refresh_token` verifica el guardado leyendo de vuelta y devuelve un error claro si falla.
+- **2026-12-23 — Bandeja real de Gmail (solo cabeceras)**: comando `listar_correos` con `EXAMINE`, `UID FETCH`, `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]` y `mail-parser`; `App.vue` carga `INBOX` (límite 50) para la primera cuenta con estados de carga/error y botón Actualizar; `ListaCorreos` con fecha corta y estrella de favorito; eliminado `correos_de_prueba`; visor con aviso de siguiente paso.

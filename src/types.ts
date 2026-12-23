@@ -1,11 +1,14 @@
 // Tipos compartidos por los componentes del frontend.
-// Correo coincide con la struct Correo de src-tauri/src/lib.rs.
+// CorreoResumen devuelto por listar_correos (solo cabeceras de la bandeja).
+// Coincide con la struct CorreoResumen de src-tauri/src/correo_imap.rs.
 export interface Correo {
-  id: number;
+  uid: number;
   remitente: string;
+  remitenteEmail: string;
   asunto: string;
+  fecha: string;
   leido: boolean;
-  cuerpo: string;
+  favorito: boolean;
 }
 
 // Cuenta conectada; coincide con la struct Cuenta de src-tauri/src/db.rs

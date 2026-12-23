@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas ya son reales** (se conectan con OAuth2 de Google y se listan desde SQLite) y ya se **listan las carpetas reales de Gmail por IMAP**, pero los **correos siguen siendo de prueba** (`correos_de_prueba`) y **no se descargan correos ni se envía nada** todavía.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), se **listan carpetas reales de Gmail** y la **bandeja de entrada muestra las cabeceras reales** de los últimos 50 correos (remitente, asunto, fecha, leído, favorito) en modo solo lectura. Todavía **no se descargan cuerpos ni adjuntos** y **no se envía nada**. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -24,12 +24,14 @@ Carpetas y archivos importantes:
 src/
   main.ts                 Arranque de Vue (createApp(App).mount("#app")).
   App.vue                 Estado raíz: cuentas reales (listar_cuentas; se recargan al recibir cuentasCambiadas
-                          de VistaCuentas), correos de prueba, correo seleccionado y vistaActual.
+                          de VistaCuentas), cuentaActiva (por ahora la primera cuenta), correos reales de INBOX
+                          (listar_correos con límite 50; se recargan al entrar en la vista correos o cambiar
+                          cuentaActiva), cargandoCorreos, errorCorreos, correo seleccionado y vistaActual.
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
-  types.ts                Interfaces compartidas: Correo, Cuenta (id, email, proveedor), Contacto, Grupo,
-                          Plantilla, Adjunto; tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
-                          "redactar" | "cuentas").
+  types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
+                          favorito), Cuenta (id, email, proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta;
+                          tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas").
   utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
   components/
     SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos,
@@ -39,9 +41,13 @@ src/
                           proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
                           Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
                           "Ajustes de la cuenta" (Próximamente). Props: cuentas. Emit: cuentasCambiadas.
-    ListaCorreos.vue      Lista de correos (v-for, negrita si no leído, resaltado del seleccionado).
-                          Props: correos, correoSeleccionadoId. Emit: seleccionar.
-    VisorCorreo.vue       Muestra remitente, asunto y cuerpo del correo seleccionado. Prop: correo.
+    ListaCorreos.vue      Lista de la bandeja (v-for por uid, remitente, asunto, fecha corta: hoy hora /
+                          este año día y mes / antes fecha completa; negrita si no leído, estrella si favorito,
+                          botón Actualizar, "Cargando…", errores y "Conecta una cuenta en Cuentas").
+                          Props: correos, correoSeleccionadoUid, cargando, error, hayCuenta.
+                          Emits: seleccionar, actualizar.
+    VisorCorreo.vue       Muestra remitente, asunto y fecha del correo seleccionado y el texto
+                          "Contenido disponible en el siguiente paso" (el cuerpo aún no se descarga). Prop: correo.
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
@@ -56,13 +62,13 @@ src-tauri/
   Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
                           rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url,
                           keyring (con feature "windows-native"), async-imap (runtime-tokio),
-                          tokio-rustls (ring), rustls-native-certs, futures-util.
+                          tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding).
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
   capabilities/default.json  Permisos de Tauri: core:default, opener:default y dialog:default.
   src/main.rs             Entrada del binario; llama a gestormail_lib::run().
-  src/lib.rs              run(): plugins dialog y opener, setup que inicializa la BD, generate_handler con todos
-                          los comandos, structs Correo/InfoArchivo + comandos de prueba correos_de_prueba, greet
-                          e info_archivo (metadatos de un archivo para adjuntos).
+  src/lib.rs              run(): plugins dialog y opener, setup que inicializa la BD y registra EstadoTokens,
+                          generate_handler con todos los comandos, struct InfoArchivo + greet e info_archivo
+                          (metadatos de un archivo para adjuntos).
   src/db.rs               Todo lo de SQLite: EstadoDb(Mutex<Connection>), inicializar(), structs Contacto, Grupo
                           (camelCase), Plantilla y Cuenta (camelCase), y los comandos de contactos, grupos,
                           plantillas y cuentas (listar_cuentas, eliminar_cuenta).
@@ -73,19 +79,27 @@ src-tauri/
                           SOLO en memoria (EstadoTokens: Mutex<HashMap<correo, token + caducidad>>) y lo renueva
                           con el refresh token mediante la función interna obtener_access_token (no es comando).
   src/correo_imap.rs      Conexión IMAP a imap.gmail.com:993 con TLS (tokio-rustls + certificados raíz del
-                          sistema) y autenticación SASL XOAUTH2 (usuario + access token en memoria). Comando
-                          listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, rutaImap, tipo); hace LOGOUT al
-                          terminar. El tipo se deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts,
-                          \Trash, \Junk, \Flagged, \All, \Important) y no del nombre; las demás son "etiqueta";
-                          se ignoran las carpetas con \Noselect. Todavía no descarga correos.
+                          sistema) y autenticación SASL XOAUTH2 (usuario + access token en memoria).
+                          - listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, rutaImap, tipo); el tipo se
+                            deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts, \Trash, \Junk,
+                            \Flagged, \All, \Important) y no del nombre; las demás son "etiqueta"; se ignoran
+                            las \Noselect.
+                          - listar_correos(cuenta_id, ruta_imap, limite) -> Vec<CorreoResumen> (uid, remitente,
+                            remitenteEmail, asunto, fecha ISO 8601, leido, favorito). Abre con EXAMINE (solo
+                            lectura), busca UIDs, pide los últimos `limite` con UID FETCH de UID, FLAGS,
+                            INTERNALDATE y BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] (nunca marca leído),
+                            decodifica cabeceras con mail-parser (asunto vacío -> "(sin asunto)"), ordena del
+                            UID mayor al menor y hace LOGOUT siempre. Carpeta vacía -> lista vacía.
+                          - Los errores nunca incluyen remitentes, asuntos ni tokens; el contenido de los correos
+                            es privado y no debe imprimirse ni registrarse en logs.
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`.
 
-`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas` en `correo_imap.rs`. **No existe ningún comando que devuelva un access token o un refresh token.**
+`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas` y `listar_correos` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `conectar_cuenta_gmail` usa el plugin opener desde Rust para abrir el navegador del sistema en la URL de autorización de Google.
 

@@ -3,7 +3,8 @@ import type { Correo } from "../types";
 
 // Estructura del componente:
 // - Recibe por props el correo seleccionado (o null si no hay ninguno).
-// - Solo muestra los datos; no emite eventos ni modifica nada.
+// - Por ahora solo muestra las cabeceras y un aviso: el cuerpo llegará
+//   en el siguiente paso.
 
 // Props: el padre (App.vue) decide qué correo se muestra aquí.
 defineProps<{
@@ -13,14 +14,20 @@ defineProps<{
 
 <template>
   <section class="visor">
-    <!-- Si hay un correo seleccionado mostramos su contenido -->
+    <!-- Si hay un correo seleccionado mostramos sus cabeceras -->
     <article v-if="correo" class="contenido">
       <header class="cabecera">
-        <p class="campo"><strong>De:</strong> {{ correo.remitente }}</p>
+        <p class="campo">
+          <strong>De:</strong> {{ correo.remitente }}
+          <span v-if="correo.remitenteEmail">({{ correo.remitenteEmail }})</span>
+        </p>
         <p class="campo"><strong>Asunto:</strong> {{ correo.asunto }}</p>
+        <p v-if="correo.fecha" class="campo">
+          <strong>Fecha:</strong> {{ correo.fecha }}
+        </p>
       </header>
       <hr class="separador" />
-      <p class="cuerpo">{{ correo.cuerpo }}</p>
+      <p class="cuerpo">Contenido disponible en el siguiente paso</p>
     </article>
 
     <!-- Si no hay correo seleccionado mostramos un aviso -->
@@ -52,8 +59,8 @@ defineProps<{
 
 .cuerpo {
   margin: 0;
-  white-space: pre-wrap;
-  line-height: 1.6;
+  opacity: 0.7;
+  font-style: italic;
 }
 
 .vacio {
