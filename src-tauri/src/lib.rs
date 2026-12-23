@@ -1,7 +1,9 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod correo_imap;
 mod db;
 mod google_auth;
 
+use correo_imap::listar_carpetas;
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
     crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, listar_contactos,
@@ -100,8 +102,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // Al arrancar, abrimos/creamos la base de datos SQLite y la guardamos como estado.
+        // También registramos la caché en memoria de access tokens de Google.
         .setup(|app| {
             db::inicializar(app.handle())?;
+            google_auth::registrar_estado(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -121,7 +125,8 @@ pub fn run() {
             info_archivo,
             conectar_cuenta_gmail,
             listar_cuentas,
-            eliminar_cuenta
+            eliminar_cuenta,
+            listar_carpetas
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

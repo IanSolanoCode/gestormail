@@ -216,6 +216,30 @@ pub fn guardar_cuenta_gmail(estado: &EstadoDb, email: &str) -> Result<Cuenta, St
         .map_err(|e| format!("Error al leer la cuenta guardada: {e}"))
 }
 
+// Busca una cuenta por id. Uso interno de otros comandos (no es comando Tauri).
+pub fn obtener_cuenta(estado: &EstadoDb, id: i64) -> Result<Cuenta, String> {
+    let conexion = estado
+        .0
+        .lock()
+        .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
+
+    conexion
+        .query_row(
+            "SELECT id, email, proveedor FROM cuentas WHERE id = ?1",
+            params![id],
+            |fila| {
+                Ok(Cuenta {
+                    id: fila.get(0)?,
+                    email: fila.get(1)?,
+                    proveedor: fila.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Error al consultar la cuenta: {e}"))?
+        .ok_or_else(|| format!("No existe una cuenta con el id {id}"))
+}
+
 // Lista las cuentas conectadas guardadas en SQLite.
 #[tauri::command]
 pub fn listar_cuentas(estado: State<'_, EstadoDb>) -> Result<Vec<Cuenta>, String> {
@@ -246,9 +270,14 @@ pub fn listar_cuentas(estado: State<'_, EstadoDb>) -> Result<Vec<Cuenta>, String
     Ok(cuentas)
 }
 
-// Elimina una cuenta de SQLite y también su refresh token del almacén del sistema.
+// Elimina una cuenta de SQLite y también su refresh token del almacén del sistema
+// y el access token que pudiera quedar en memoria.
 #[tauri::command]
-pub fn eliminar_cuenta(estado: State<'_, EstadoDb>, id: i64) -> Result<(), String> {
+pub fn eliminar_cuenta(
+    estado: State<'_, EstadoDb>,
+    tokens: State<'_, crate::google_auth::EstadoTokens>,
+    id: i64,
+) -> Result<(), String> {
     // Primero buscamos el correo para saber qué credencial borrar.
     let email = {
         let conexion = estado
@@ -267,8 +296,10 @@ pub fn eliminar_cuenta(estado: State<'_, EstadoDb>, id: i64) -> Result<(), Strin
             .ok_or_else(|| format!("No existe una cuenta con el id {id}"))?
     };
 
-    // Borramos el token del almacén de credenciales del sistema.
+    // Borramos el refresh token del almacén de credenciales y el access token
+    // que pudiera seguir en memoria.
     crate::google_auth::eliminar_refresh_token(&email)?;
+    crate::google_auth::olvidar_token_en_memoria(&tokens, &email);
 
     // Y por último la fila de SQLite.
     let conexion = estado

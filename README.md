@@ -13,13 +13,14 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 - **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
 - **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.
 - **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos, selección de adjuntos con el diálogo del sistema (solo se guardan las rutas y se muestra su tamaño) y un resumen de envío simulado.
-- **Conexión de una cuenta de Gmail** con OAuth 2.0 para aplicaciones de escritorio (PKCE, `state`, callback local en `127.0.0.1`); el refresh token se guarda en el almacén de credenciales del sistema. Por ahora solo conecta la cuenta: no lee ni envía correos.
+- **Conexión de una cuenta de Gmail** con OAuth 2.0 para aplicaciones de escritorio (PKCE, `state`, callback local en `127.0.0.1`); el refresh token se guarda en el almacén de credenciales del sistema y el access token solo vive en memoria.
+- **Listado de carpetas reales de Gmail por IMAP con XOAUTH2** (prueba inicial en la vista de cuentas); todavía no se descargan correos ni se envía nada.
 - Documentación interna del proyecto en [`AGENTS.md`](AGENTS.md) y [`docs/PROGRESO.md`](docs/PROGRESO.md).
 
 ## Funciones planeadas
 
-- IMAP y SMTP para Gmail usando la cuenta ya conectada.
-- Leer correos reales, marcar como leído y gestionar favoritos reflejados en el buzón.
+- Leer correos reales y SMTP para Gmail usando la cuenta ya conectada.
+- Marcar como leído y gestionar favoritos reflejados en el buzón.
 - Envío real de correos, incluidos los adjuntos seleccionados (limpiando el formulario solo tras un envío correcto).
 - Soporte para Microsoft y Yahoo.
 - Publicar ejecutable e instalador en GitHub Releases.

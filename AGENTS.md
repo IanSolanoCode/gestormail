@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas ya son reales** (se conectan con OAuth2 de Google y se listan desde SQLite), pero los **correos siguen siendo de prueba** (`correos_de_prueba`) y **no se lee ni se envía nada** de los buzones reales.
+- Estado actual: las **cuentas ya son reales** (se conectan con OAuth2 de Google y se listan desde SQLite) y ya se **listan las carpetas reales de Gmail por IMAP**, pero los **correos siguen siendo de prueba** (`correos_de_prueba`) y **no se descargan correos ni se envía nada** todavía.
 
 ## Stack y estructura
 
@@ -54,7 +54,9 @@ src/
 
 src-tauri/
   Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
-                          rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url, keyring.
+                          rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url,
+                          keyring (con feature "windows-native"), async-imap (runtime-tokio),
+                          tokio-rustls (ring), rustls-native-certs, futures-util.
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
   capabilities/default.json  Permisos de Tauri: core:default, opener:default y dialog:default.
   src/main.rs             Entrada del binario; llama a gestormail_lib::run().
@@ -67,13 +69,23 @@ src-tauri/
   src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
                           callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
                           tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
-                          almacén del sistema y comando conectar_cuenta_gmail.
+                          almacén del sistema y comando conectar_cuenta_gmail. También guarda el access token
+                          SOLO en memoria (EstadoTokens: Mutex<HashMap<correo, token + caducidad>>) y lo renueva
+                          con el refresh token mediante la función interna obtener_access_token (no es comando).
+  src/correo_imap.rs      Conexión IMAP a imap.gmail.com:993 con TLS (tokio-rustls + certificados raíz del
+                          sistema) y autenticación SASL XOAUTH2 (usuario + access token en memoria). Comando
+                          listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, rutaImap, tipo); hace LOGOUT al
+                          terminar. El tipo se deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts,
+                          \Trash, \Junk, \Flagged, \All, \Important) y no del nombre; las demás son "etiqueta";
+                          se ignoran las carpetas con \Noselect. Todavía no descarga correos.
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`.
+
+`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas` en `correo_imap.rs`. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `conectar_cuenta_gmail` usa el plugin opener desde Rust para abrir el navegador del sistema en la URL de autorización de Google.
 
@@ -81,8 +93,11 @@ Credenciales de Google (reglas de seguridad):
 
 - `google_client.json` (cliente OAuth de escritorio descargado de Google Cloud Console) está en `app_data_dir/google_client.json`, **fuera del repositorio**. Se lee en tiempo de ejecución con serde; **nunca** se copia su contenido al código, al repo, a logs ni al chat. Para comprobar si existe, usar solo `Path::exists`.
 - Nunca imprimir, registrar ni mostrar `client_secret`, códigos de autorización, `access_token`, `refresh_token` ni `id_token`.
-- El **refresh token** se guarda en el almacén de credenciales del sistema con `keyring` (servicio `gestormail`, usuario = correo de la cuenta). `access_token` e `id_token` solo viven en memoria durante el canje. SQLite (`cuentas`) guarda únicamente `id`, `email` y `proveedor`.
-- `eliminar_cuenta` borra la fila de SQLite y también la credencial del almacén del sistema.
+- El **refresh token** se guarda en el almacén de credenciales del sistema con `keyring` (servicio `gestormail`, usuario = correo de la cuenta). SQLite (`cuentas`) guarda únicamente `id`, `email` y `proveedor`.
+- **`keyring` debe declararse con `features = ["windows-native"]`** en `Cargo.toml`: la versión 3 no activa ninguna feature por defecto y, sin esa feature, en Windows usa el almacén *mock* en memoria (el token se pierde al reiniciar y no aparece en `cmdkey /list`). `guardar_refresh_token` lee el token de vuelta tras guardarlo y devuelve "No se pudo guardar la sesión de forma segura en este equipo." si no coincide. La lectura en `obtener_access_token` usa el mismo servicio y el mismo correo como usuario. Si se cambia de feature o de almacén, las cuentas ya conectadas deben volver a conectarse.
+- El **access token** solo vive en memoria de Rust, en el estado de Tauri `EstadoTokens` (`Mutex<HashMap<correo, token + caducidad>>`), y **nunca se guarda en disco ni en SQLite**. `obtener_access_token` lo reutiliza si aún tiene margen (5 minutos) o lo renueva con el refresh token. Si Google responde `invalid_grant`, devuelve exactamente: "La sesión de Google caducó. Elimina la cuenta y vuelve a conectarla."
+- `eliminar_cuenta` borra la fila de SQLite, la credencial del almacén del sistema y el access token en memoria.
+- La conexión IMAP a Gmail verifica TLS normalmente (certificados raíz del sistema, proveedor `ring`); no se desactiva ninguna validación.
 
 Detalles de la base de datos:
 

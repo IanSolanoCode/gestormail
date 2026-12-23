@@ -36,8 +36,17 @@ base64 = "0.22"
 rand = "0.9"
 # Construcción y parseo de URLs y sus parámetros de consulta.
 url = "2"
-# Acceso al almacén de credenciales del sistema (Windows Credential Manager, etc.).
-keyring = "3"
+# Almacén de credenciales nativo de Windows (Credential Manager).
+# Sin la feature "windows-native", keyring usa un almacén mock en memoria.
+keyring = { version = "3", features = ["windows-native"] }
+# Cliente IMAP asíncrono con runtime de tokio (sin el runtime async-std por defecto).
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+# TLS sobre tokio con rustls y proveedor criptográfico ring (sin OpenSSL).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Carga los certificados raíz del almacén del sistema para verificar TLS.
+rustls-native-certs = "0.8"
+# Utilidades de Stream/Future para consumir la respuesta de LIST de async-imap.
+futures-util = "0.3"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

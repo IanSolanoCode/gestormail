@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import type { Cuenta } from "../types";
+import type { Carpeta, Cuenta } from "../types";
 
 // Estructura del componente:
 // - Recibe las cuentas conectadas por props desde App.vue.
@@ -28,6 +28,11 @@ const cuentaSeleccionadaId = ref<number | null>(null);
 const conectando = ref(false);
 const error = ref("");
 
+// Prueba temporal de IMAP: carpetas reales de la cuenta seleccionada.
+const carpetas = ref<Carpeta[]>([]);
+const cargandoCarpetas = ref(false);
+const errorCarpetas = ref("");
+
 // Cuenta seleccionada actualmente (o null si ya no existe).
 const cuentaSeleccionada = computed(
   () => props.cuentas.find((c) => c.id === cuentaSeleccionadaId.value) ?? null,
@@ -43,6 +48,7 @@ async function agregarCuentaGmail() {
     const cuenta = await invoke<Cuenta>("conectar_cuenta_gmail");
     cuentaSeleccionadaId.value = cuenta.id;
     modo.value = "ver";
+    limpiarCarpetas();
     emit("cuentasCambiadas");
   } catch (e) {
     error.value = String(e);
@@ -56,6 +62,33 @@ function seleccionarCuenta(cuenta: Cuenta) {
   error.value = "";
   cuentaSeleccionadaId.value = cuenta.id;
   modo.value = "ver";
+  limpiarCarpetas();
+}
+
+// Olvida las carpetas cargadas al cambiar de cuenta.
+function limpiarCarpetas() {
+  carpetas.value = [];
+  errorCarpetas.value = "";
+}
+
+// Prueba temporal: pide a Rust las carpetas IMAP reales de la cuenta.
+async function cargarCarpetas() {
+  if (cuentaSeleccionada.value === null) {
+    return;
+  }
+
+  errorCarpetas.value = "";
+  cargandoCarpetas.value = true;
+
+  try {
+    carpetas.value = await invoke<Carpeta[]>("listar_carpetas", {
+      cuentaId: cuentaSeleccionada.value.id,
+    });
+  } catch (e) {
+    errorCarpetas.value = String(e);
+  } finally {
+    cargandoCarpetas.value = false;
+  }
 }
 
 // Pide confirmación en pantalla antes de eliminar la cuenta.
@@ -147,6 +180,27 @@ async function eliminarCuenta() {
 
         <h3>Ajustes de la cuenta</h3>
         <p class="vacio">Próximamente</p>
+
+        <hr class="separador" />
+
+        <!-- Prueba temporal de IMAP: lista las carpetas reales de Gmail -->
+        <h3>Carpetas de Gmail</h3>
+        <button
+          type="button"
+          :disabled="cargandoCarpetas"
+          @click="cargarCarpetas"
+        >
+          {{ cargandoCarpetas ? "Cargando…" : "Cargar carpetas" }}
+        </button>
+
+        <p v-if="errorCarpetas" class="error">{{ errorCarpetas }}</p>
+
+        <ul v-if="carpetas.length" class="lista-carpetas">
+          <li v-for="carpeta in carpetas" :key="carpeta.rutaImap" class="carpeta">
+            <span class="carpeta-nombre">{{ carpeta.nombre }}</span>
+            <span class="carpeta-tipo">{{ carpeta.tipo }}</span>
+          </li>
+        </ul>
       </template>
 
       <!-- Modo "confirmando": confirmación de borrado en pantalla -->
@@ -298,6 +352,34 @@ button {
   border: none;
   border-top: 1px solid #d0d0d0;
   margin: 1.25rem 0;
+}
+
+.lista-carpetas {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.carpeta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid #d0d0d0;
+  font-size: 0.9rem;
+}
+
+.carpeta-nombre {
+  overflow-wrap: anywhere;
+}
+
+.carpeta-tipo {
+  font-size: 0.75rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background-color: rgba(100, 108, 255, 0.15);
+  white-space: nowrap;
 }
 
 .aviso {

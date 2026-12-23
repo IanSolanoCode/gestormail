@@ -16,6 +16,14 @@ export interface Cuenta {
   proveedor: string;
 }
 
+// Carpeta IMAP devuelta por listar_carpetas (coincide con la struct Carpeta de
+// src-tauri/src/correo_imap.rs; Rust la serializa como rutaImap).
+export interface Carpeta {
+  nombre: string;
+  rutaImap: string;
+  tipo: string;
+}
+
 // Contacto coincide con la struct Contacto de src-tauri/src/db.rs.
 export interface Contacto {
   id: number;
