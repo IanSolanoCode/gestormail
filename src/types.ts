@@ -39,4 +39,9 @@ export interface Plantilla {
 }
 
 // Vistas principales que puede mostrar App.vue.
-export type Vista = "correos" | "contactos" | "grupos" | "plantillas";
+export type Vista =
+  | "correos"
+  | "contactos"
+  | "grupos"
+  | "plantillas"
+  | "redactar";

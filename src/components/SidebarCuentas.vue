@@ -48,6 +48,17 @@ function seleccionarOpcion(vista?: Vista) {
 
     <section>
       <h2>Carpetas</h2>
+
+      <!-- Botón destacado para abrir la pantalla de redactar -->
+      <button
+        type="button"
+        class="btn-redactar"
+        :class="{ activa: props.vistaActual === 'redactar' }"
+        @click="seleccionarOpcion('redactar')"
+      >
+        Redactar
+      </button>
+
       <ul class="carpetas">
         <!-- Bandeja de entrada vuelve a la vista de correos -->
         <li
@@ -129,6 +140,27 @@ ul {
 .cuenta-email {
   font-size: 0.8rem;
   opacity: 0.7;
+}
+
+.btn-redactar {
+  width: 100%;
+  margin-bottom: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #646cff;
+}
+
+.btn-redactar:hover {
+  background-color: #535bf2;
+}
+
+.btn-redactar.activa {
+  background-color: #3f46c9;
 }
 
 .carpeta {

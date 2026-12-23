@@ -8,6 +8,7 @@ import VisorCorreo from "./components/VisorCorreo.vue";
 import VistaContactos from "./components/VistaContactos.vue";
 import VistaGrupos from "./components/VistaGrupos.vue";
 import VistaPlantillas from "./components/VistaPlantillas.vue";
+import VistaRedactar from "./components/VistaRedactar.vue";
 
 // Cuentas de ejemplo (datos de prueba, sin conexión real).
 // Se pasan como prop a SidebarCuentas.
@@ -79,7 +80,10 @@ function cambiarVista(vista: Vista) {
     <VistaGrupos v-else-if="vistaActual === 'grupos'" />
 
     <!-- Vista de plantillas: ocupa las columnas central y derecha -->
-    <VistaPlantillas v-else />
+    <VistaPlantillas v-else-if="vistaActual === 'plantillas'" />
+
+    <!-- Vista de redactar: recibe las cuentas de ejemplo por props -->
+    <VistaRedactar v-else :cuentas="cuentas" />
   </main>
 </template>
 

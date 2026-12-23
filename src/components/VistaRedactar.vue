@@ -1,0 +1,609 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import type { Contacto, Cuenta, Grupo, Plantilla } from "../types";
+import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
+
+// Estructura del componente:
+// - Recibe por props las cuentas de ejemplo (para el select "Desde").
+// - Habla con Rust para cargar contactos, grupos y plantillas.
+// - "Enviar" todavía no envía nada: solo calcula los destinatarios finales
+//   (resolviendo grupos y quitando repetidos) y muestra un resumen.
+
+// Props: cuentas de ejemplo que vienen de App.vue.
+const props = defineProps<{
+  cuentas: Cuenta[];
+}>();
+
+// Destinatario en forma de chip: o es un email directo o es un grupo
+// que se resolverá con contactos_de_grupo al pulsar "Enviar".
+type Destinatario =
+  | { tipo: "email"; clave: string; email: string; texto: string }
+  | { tipo: "grupo"; clave: string; grupoId: number; texto: string };
+
+// Resumen que se muestra tras pulsar "Enviar".
+interface Resumen {
+  origen: Cuenta;
+  emails: string[];
+  asunto: string;
+  cuerpo: string;
+}
+
+// --- Datos que se cargan de Rust ---
+const contactos = ref<Contacto[]>([]);
+const grupos = ref<Grupo[]>([]);
+const plantillas = ref<Plantilla[]>([]);
+
+// --- Campos del formulario ---
+const cuentaOrigenId = ref(String(props.cuentas[0]?.id ?? ""));
+const destinatarios = ref<Destinatario[]>([]);
+// Miembros de cada grupo ya resueltos con contactos_de_grupo.
+// Clave: id del grupo, valor: lista de contactos.
+const contactosPorGrupo = ref<Map<number, Contacto[]>>(new Map());
+const contactoSeleccionadoId = ref("");
+const grupoSeleccionadoId = ref("");
+const emailManual = ref("");
+
+const plantillaSeleccionadaId = ref("");
+// Texto original de la plantilla elegida, para poder volver a rellenar los
+// campos cada vez que cambian los valores de los marcadores.
+const asuntoBase = ref<string | null>(null);
+const cuerpoBase = ref<string | null>(null);
+const valores = ref<Record<string, string>>({});
+const asunto = ref("");
+const cuerpo = ref("");
+
+const error = ref("");
+const resumen = ref<Resumen | null>(null);
+
+// Cuenta de origen seleccionada en el select "Desde".
+const cuentaOrigen = computed(
+  () =>
+    props.cuentas.find((c) => String(c.id) === cuentaOrigenId.value) ?? null,
+);
+
+// Lista de emails únicos calculada en vivo a partir de los chips y de los
+// contactos ya cargados de cada grupo. Normaliza con trim y toLowerCase y
+// conserva el orden de aparición.
+const destinatariosUnicos = computed(() => {
+  const porClave = new Map<string, string>();
+
+  const agregar = (email: string) => {
+    const limpio = email.trim();
+    const clave = limpio.toLowerCase();
+    if (limpio !== "" && !porClave.has(clave)) {
+      porClave.set(clave, limpio);
+    }
+  };
+
+  for (const destinatario of destinatarios.value) {
+    if (destinatario.tipo === "email") {
+      agregar(destinatario.email);
+    } else {
+      // Los miembros salen del Map; si el grupo aún no se cargó, no aporta.
+      const miembros = contactosPorGrupo.value.get(destinatario.grupoId) ?? [];
+      for (const contacto of miembros) {
+        agregar(contacto.email);
+      }
+    }
+  }
+
+  return [...porClave.values()];
+});
+
+// Marcadores de la plantilla elegida (se leen del texto base, no de los
+// campos ya rellenados).
+const marcadores = computed(() => {
+  if (asuntoBase.value === null) {
+    return [];
+  }
+  const todos = new Set<string>([
+    ...extraerMarcadores(asuntoBase.value),
+    ...extraerMarcadores(cuerpoBase.value ?? ""),
+  ]);
+  return [...todos];
+});
+
+// Carga contactos, grupos y plantillas desde la base de datos.
+onMounted(async () => {
+  try {
+    contactos.value = await invoke<Contacto[]>("listar_contactos");
+    grupos.value = await invoke<Grupo[]>("listar_grupos");
+    plantillas.value = await invoke<Plantilla[]>("listar_plantillas");
+  } catch (e) {
+    error.value = String(e);
+  }
+});
+
+// --- Destinatarios ---
+
+// Añade un chip si no existe ya uno con la misma clave.
+function agregarDestinatario(nuevo: Destinatario) {
+  if (!destinatarios.value.some((d) => d.clave === nuevo.clave)) {
+    destinatarios.value.push(nuevo);
+  }
+}
+
+// Al elegir un contacto en el select se añade como chip de email.
+function agregarContactoSeleccionado() {
+  error.value = "";
+  const contacto = contactos.value.find(
+    (c) => String(c.id) === contactoSeleccionadoId.value,
+  );
+  if (contacto) {
+    const email = contacto.email.trim();
+    agregarDestinatario({
+      tipo: "email",
+      clave: email.toLowerCase(),
+      email,
+      texto: email,
+    });
+  }
+  // Limpiamos el select para poder elegir otro contacto.
+  contactoSeleccionadoId.value = "";
+}
+
+// Al elegir un grupo en el select, pedimos sus contactos a Rust, los
+// guardamos en el Map y añadimos el chip del grupo.
+async function agregarGrupoSeleccionado() {
+  error.value = "";
+  const grupo = grupos.value.find(
+    (g) => String(g.id) === grupoSeleccionadoId.value,
+  );
+  // Limpiamos el select para poder elegir otro grupo.
+  grupoSeleccionadoId.value = "";
+
+  if (!grupo) {
+    return;
+  }
+
+  const clave = `grupo:${grupo.id}`;
+  if (destinatarios.value.some((d) => d.clave === clave)) {
+    return;
+  }
+
+  try {
+    const miembros = await invoke<Contacto[]>("contactos_de_grupo", {
+      grupoId: grupo.id,
+    });
+
+    // Copiamos el Map para que el ref detecte el cambio.
+    const nuevoMapa = new Map(contactosPorGrupo.value);
+    nuevoMapa.set(grupo.id, miembros);
+    contactosPorGrupo.value = nuevoMapa;
+
+    agregarDestinatario({
+      tipo: "grupo",
+      clave,
+      grupoId: grupo.id,
+      texto: `Grupo: ${grupo.nombre}`,
+    });
+  } catch (e) {
+    error.value = String(e);
+  }
+}
+
+// Valida un email escrito a mano y lo añade como chip.
+function agregarEmailManual() {
+  error.value = "";
+  const email = emailManual.value.trim();
+
+  if (email === "") {
+    return;
+  }
+
+  // Validación sencilla del formato: algo@algo.algo sin espacios.
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    error.value = `El email "${email}" no tiene un formato válido.`;
+    return;
+  }
+
+  agregarDestinatario({
+    tipo: "email",
+    clave: email.toLowerCase(),
+    email,
+    texto: email,
+  });
+  emailManual.value = "";
+}
+
+// Quita un chip de la lista de destinatarios.
+function quitarDestinatario(clave: string) {
+  destinatarios.value = destinatarios.value.filter((d) => d.clave !== clave);
+}
+
+// --- Plantilla ---
+
+// Aplica la plantilla elegida: copia asunto y cuerpo, reinicia los valores
+// de los marcadores y vuelve a rellenar los campos.
+function alSeleccionarPlantilla() {
+  error.value = "";
+  valores.value = {};
+
+  const plantilla = plantillas.value.find(
+    (p) => String(p.id) === plantillaSeleccionadaId.value,
+  );
+
+  if (!plantilla) {
+    // "Sin plantilla": limpiamos los campos y los marcadores.
+    asuntoBase.value = null;
+    cuerpoBase.value = null;
+    asunto.value = "";
+    cuerpo.value = "";
+    return;
+  }
+
+  asuntoBase.value = plantilla.asunto;
+  cuerpoBase.value = plantilla.cuerpo;
+  actualizarCamposDesdeMarcadores();
+}
+
+// Rellena asunto y cuerpo a partir del texto base de la plantilla y de los
+// valores actuales de los marcadores.
+function actualizarCamposDesdeMarcadores() {
+  if (asuntoBase.value === null) {
+    return;
+  }
+  asunto.value = rellenarMarcadores(asuntoBase.value, valores.value);
+  cuerpo.value = rellenarMarcadores(cuerpoBase.value ?? "", valores.value);
+}
+
+// Al escribir en el input de un marcador guardamos su valor y actualizamos
+// asunto y cuerpo en el mismo paso.
+function alEscribirMarcador(marcador: string, evento: Event) {
+  const input = evento.target as HTMLInputElement;
+  valores.value[marcador] = input.value;
+  actualizarCamposDesdeMarcadores();
+}
+
+// --- Envío (simulado) ---
+
+// Botón "Enviar": valida, reutiliza destinatariosUnicos (sin volver a llamar
+// a Rust) y muestra el resumen.
+function enviar() {
+  error.value = "";
+  resumen.value = null;
+
+  if (!cuentaOrigen.value) {
+    error.value = "Selecciona una cuenta de origen.";
+    return;
+  }
+
+  const emails = destinatariosUnicos.value;
+
+  if (emails.length === 0) {
+    error.value = "Agrega al menos un destinatario.";
+    return;
+  }
+
+  if (asunto.value.trim() === "") {
+    error.value = "El asunto no puede estar vacío.";
+    return;
+  }
+
+  resumen.value = {
+    origen: cuentaOrigen.value,
+    emails,
+    asunto: asunto.value,
+    cuerpo: cuerpo.value,
+  };
+}
+</script>
+
+<template>
+  <section class="vista-redactar">
+    <h2>Redactar correo</h2>
+
+    <div class="formulario">
+      <!-- Cuenta de origen -->
+      <label class="campo">
+        Desde
+        <select v-model="cuentaOrigenId">
+          <option
+            v-for="cuenta in props.cuentas"
+            :key="cuenta.id"
+            :value="String(cuenta.id)"
+          >
+            {{ cuenta.nombre }} ({{ cuenta.email }})
+          </option>
+        </select>
+      </label>
+
+      <!-- Destinatarios en forma de chips -->
+      <div class="campo">
+        <span>Para</span>
+        <div v-if="destinatarios.length" class="chips">
+          <span
+            v-for="destinatario in destinatarios"
+            :key="destinatario.clave"
+            class="chip"
+          >
+            {{ destinatario.texto }}
+            <button
+              type="button"
+              class="chip-quitar"
+              title="Quitar"
+              @click="quitarDestinatario(destinatario.clave)"
+            >
+              x
+            </button>
+          </span>
+        </div>
+
+        <div class="agregar-destinatarios">
+          <!-- Agregar desde un contacto -->
+          <select v-model="contactoSeleccionadoId" @change="agregarContactoSeleccionado">
+            <option value="">Elegir contacto...</option>
+            <option
+              v-for="contacto in contactos"
+              :key="contacto.id"
+              :value="String(contacto.id)"
+            >
+              {{ contacto.nombre }} ({{ contacto.email }})
+            </option>
+          </select>
+
+          <!-- Agregar desde un grupo -->
+          <select v-model="grupoSeleccionadoId" @change="agregarGrupoSeleccionado">
+            <option value="">Elegir grupo...</option>
+            <option
+              v-for="grupo in grupos"
+              :key="grupo.id"
+              :value="String(grupo.id)"
+            >
+              {{ grupo.nombre }} ({{ grupo.totalContactos }})
+            </option>
+          </select>
+
+          <!-- Agregar un email a mano con Enter -->
+          <input
+            v-model="emailManual"
+            type="email"
+            placeholder="Escribe un email y pulsa Enter"
+            @keydown.enter.prevent="agregarEmailManual"
+          />
+        </div>
+
+        <!-- Conteo en vivo de destinatarios únicos y detalle desplegable -->
+        <p class="conteo">{{ destinatariosUnicos.length }} destinatarios únicos</p>
+        <details v-if="destinatariosUnicos.length" class="detalle-destinatarios">
+          <summary>Ver emails</summary>
+          <ul class="lista-destinatarios">
+            <li v-for="email in destinatariosUnicos" :key="email">{{ email }}</li>
+          </ul>
+        </details>
+      </div>
+
+      <!-- Plantilla opcional -->
+      <label class="campo">
+        Plantilla (opcional)
+        <select v-model="plantillaSeleccionadaId" @change="alSeleccionarPlantilla">
+          <option value="">Sin plantilla</option>
+          <option
+            v-for="plantilla in plantillas"
+            :key="plantilla.id"
+            :value="String(plantilla.id)"
+          >
+            {{ plantilla.nombre }}
+          </option>
+        </select>
+      </label>
+
+      <!-- Inputs para cada marcador de la plantilla elegida -->
+      <div v-if="marcadores.length" class="marcadores">
+        <label v-for="marcador in marcadores" :key="marcador" class="campo">
+          {{ marcador }}
+          <input
+            :value="valores[marcador] ?? ''"
+            type="text"
+            :placeholder="marcador"
+            @input="alEscribirMarcador(marcador, $event)"
+          />
+        </label>
+      </div>
+
+      <!-- Asunto y cuerpo editables a mano -->
+      <label class="campo">
+        Asunto
+        <input v-model="asunto" type="text" placeholder="Asunto del correo" />
+      </label>
+
+      <label class="campo">
+        Cuerpo
+        <textarea
+          v-model="cuerpo"
+          rows="8"
+          placeholder="Escribe el cuerpo del correo"
+        ></textarea>
+      </label>
+
+      <p v-if="error" class="error">{{ error }}</p>
+
+      <div class="acciones">
+        <button type="button" class="btn-enviar" @click="enviar">Enviar</button>
+      </div>
+
+      <!-- Resumen del envío simulado -->
+      <div v-if="resumen" class="resumen">
+        <h3>Resumen (envío simulado)</h3>
+        <p><strong>Desde:</strong> {{ resumen.origen.nombre }} ({{ resumen.origen.email }})</p>
+        <p><strong>Destinatarios:</strong> {{ resumen.emails.length }}</p>
+        <ul class="lista-emails">
+          <li v-for="email in resumen.emails" :key="email">{{ email }}</li>
+        </ul>
+        <p><strong>Asunto:</strong> {{ resumen.asunto }}</p>
+        <p><strong>Cuerpo:</strong></p>
+        <pre class="resumen-cuerpo">{{ resumen.cuerpo }}</pre>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.vista-redactar {
+  grid-column: 2 / -1;
+  padding: 1rem 1.5rem;
+  overflow-y: auto;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.1rem;
+}
+
+h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+}
+
+.formulario {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.campo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+}
+
+input,
+select,
+textarea {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background-color: transparent;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.25rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.3rem 0.2rem 0.6rem;
+  border-radius: 999px;
+  background-color: rgba(100, 108, 255, 0.16);
+  font-size: 0.85rem;
+}
+
+.chip-quitar {
+  border: none;
+  border-radius: 999px;
+  width: 1.25rem;
+  height: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  background-color: transparent;
+}
+
+.chip-quitar:hover {
+  background-color: rgba(211, 58, 58, 0.2);
+}
+
+.agregar-destinatarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.agregar-destinatarios select,
+.agregar-destinatarios input {
+  flex: 1 1 180px;
+}
+
+.conteo {
+  margin: 0.25rem 0 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.detalle-destinatarios {
+  font-size: 0.85rem;
+}
+
+.detalle-destinatarios summary {
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.lista-destinatarios {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.marcadores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.marcadores .campo {
+  flex: 1 1 180px;
+}
+
+.acciones {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.btn-enviar {
+  padding: 0.55rem 1.25rem;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #646cff;
+}
+
+.btn-enviar:hover {
+  background-color: #535bf2;
+}
+
+.error {
+  margin: 0;
+  color: #d33a3a;
+  font-weight: 600;
+}
+
+.resumen {
+  padding: 0.75rem 1rem;
+  border: 1px solid #646cff;
+  border-radius: 6px;
+}
+
+.resumen p {
+  margin: 0 0 0.5rem;
+}
+
+.lista-emails {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.resumen-cuerpo {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.6;
+}
+</style>
