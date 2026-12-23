@@ -9,13 +9,11 @@ import VistaContactos from "./components/VistaContactos.vue";
 import VistaGrupos from "./components/VistaGrupos.vue";
 import VistaPlantillas from "./components/VistaPlantillas.vue";
 import VistaRedactar from "./components/VistaRedactar.vue";
+import VistaCuentas from "./components/VistaCuentas.vue";
 
-// Cuentas de ejemplo (datos de prueba, sin conexión real).
-// Se pasan como prop a SidebarCuentas.
-const cuentas = ref<Cuenta[]>([
-  { id: 1, nombre: "Ana García", email: "ana.garcia@ejemplo.com" },
-  { id: 2, nombre: "Trabajo", email: "trabajo@ejemplo.com" },
-]);
+// Cuentas reales conectadas, cargadas desde SQLite con listar_cuentas.
+// App.vue es la única fuente de verdad y las pasa por props a las vistas.
+const cuentas = ref<Cuenta[]>([]);
 
 // Lista reactiva con los correos que llegan desde Rust.
 const correos = ref<Correo[]>([]);
@@ -31,9 +29,20 @@ async function cargarCorreos() {
   correos.value = await invoke<Correo[]>("correos_de_prueba");
 }
 
+// Carga las cuentas conectadas desde Rust (listar_cuentas).
+// Se llama al montar y cuando VistaCuentas avisa de un alta o baja.
+async function cargarCuentas() {
+  try {
+    cuentas.value = await invoke<Cuenta[]>("listar_cuentas");
+  } catch (e) {
+    console.error("No se pudieron cargar las cuentas:", e);
+  }
+}
+
 // onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
   cargarCorreos();
+  cargarCuentas();
 });
 
 // Emits: ListaCorreos avisa con "seleccionar" cuando el usuario hace clic
@@ -52,10 +61,9 @@ function cambiarVista(vista: Vista) {
   <!-- Diseño de tres columnas: cuentas/carpetas, lista de correos y visor.
        En contactos, VistaContactos ocupa las columnas central y derecha. -->
   <main class="app">
-    <!-- Props hacia abajo: cuentas y vista actual.
+    <!-- Props hacia abajo: vista actual.
          Emits hacia arriba: @cambiar-vista actualiza la vista principal -->
     <SidebarCuentas
-      :cuentas="cuentas"
       :vista-actual="vistaActual"
       @cambiar-vista="cambiarVista"
     />
@@ -82,7 +90,14 @@ function cambiarVista(vista: Vista) {
     <!-- Vista de plantillas: ocupa las columnas central y derecha -->
     <VistaPlantillas v-else-if="vistaActual === 'plantillas'" />
 
-    <!-- Vista de redactar: recibe las cuentas de ejemplo por props -->
+    <!-- Vista de cuentas: recibe las cuentas y avisa para recargarlas -->
+    <VistaCuentas
+      v-else-if="vistaActual === 'cuentas'"
+      :cuentas="cuentas"
+      @cuentas-cambiadas="cargarCuentas"
+    />
+
+    <!-- Vista de redactar: recibe las cuentas reales por props -->
     <VistaRedactar v-else :cuentas="cuentas" />
   </main>
 </template>

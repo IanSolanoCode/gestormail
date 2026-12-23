@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import type { Cuenta, Vista } from "../types";
+import type { Vista } from "../types";
 
 // Estructura del componente:
-// - Recibe por props las cuentas y la vista actual que controla App.vue.
-// - Muestra las cuentas, las carpetas y la opción Contactos.
+// - Recibe por props la vista actual que controla App.vue.
+// - Muestra el botón Redactar, las carpetas y las opciones de la app.
 // - Emite "cambiarVista" cuando se hace clic en una opción navegable.
 
 // Props: datos que el componente padre pasa hacia abajo.
 const props = defineProps<{
-  cuentas: Cuenta[];
   vistaActual: Vista;
 }>();
 
@@ -25,6 +24,13 @@ const carpetas: { nombre: string; vista?: Vista }[] = [
   { nombre: "Enviados" },
 ];
 
+// Opciones que abren otras vistas de la app (mismo patrón que las carpetas).
+const opciones: { nombre: string; vista: Vista }[] = [
+  { nombre: "Contactos", vista: "contactos" },
+  { nombre: "Grupos", vista: "grupos" },
+  { nombre: "Plantillas", vista: "plantillas" },
+];
+
 // Avisamos al padre de que el usuario quiere cambiar de vista.
 function seleccionarOpcion(vista?: Vista) {
   if (vista) {
@@ -35,13 +41,16 @@ function seleccionarOpcion(vista?: Vista) {
 
 <template>
   <aside class="sidebar">
+    <!-- Cuentas va arriba del botón Redactar -->
     <section>
       <h2>Cuentas</h2>
-      <!-- v-for recorre las cuentas recibidas por props -->
-      <ul class="cuentas">
-        <li v-for="cuenta in props.cuentas" :key="cuenta.id" class="cuenta">
-          <span class="cuenta-nombre">{{ cuenta.nombre }}</span>
-          <span class="cuenta-email">{{ cuenta.email }}</span>
+      <ul class="carpetas">
+        <li
+          class="carpeta"
+          :class="{ activa: props.vistaActual === 'cuentas' }"
+          @click="seleccionarOpcion('cuentas')"
+        >
+          Cuentas
         </li>
       </ul>
     </section>
@@ -70,32 +79,21 @@ function seleccionarOpcion(vista?: Vista) {
         >
           {{ carpeta.nombre }}
         </li>
+      </ul>
+    </section>
 
-        <!-- Contactos abre la vista de contactos en el panel principal -->
+    <section>
+      <h2>Opciones</h2>
+      <ul class="carpetas">
+        <!-- Cada opción abre su vista en el panel principal -->
         <li
+          v-for="opcion in opciones"
+          :key="opcion.vista"
           class="carpeta"
-          :class="{ activa: props.vistaActual === 'contactos' }"
-          @click="seleccionarOpcion('contactos')"
+          :class="{ activa: opcion.vista === props.vistaActual }"
+          @click="seleccionarOpcion(opcion.vista)"
         >
-          Contactos
-        </li>
-
-        <!-- Grupos abre la vista de grupos y contactos por grupo -->
-        <li
-          class="carpeta"
-          :class="{ activa: props.vistaActual === 'grupos' }"
-          @click="seleccionarOpcion('grupos')"
-        >
-          Grupos
-        </li>
-
-        <!-- Plantillas abre la vista de plantillas de correo -->
-        <li
-          class="carpeta"
-          :class="{ activa: props.vistaActual === 'plantillas' }"
-          @click="seleccionarOpcion('plantillas')"
-        >
-          Plantillas
+          {{ opcion.nombre }}
         </li>
       </ul>
     </section>
@@ -123,23 +121,6 @@ ul {
   list-style: none;
   margin: 0;
   padding: 0;
-}
-
-.cuenta {
-  display: flex;
-  flex-direction: column;
-  padding: 0.5rem;
-  border-radius: 6px;
-  margin-bottom: 0.25rem;
-}
-
-.cuenta-nombre {
-  font-weight: 600;
-}
-
-.cuenta-email {
-  font-size: 0.8rem;
-  opacity: 0.7;
 }
 
 .btn-redactar {

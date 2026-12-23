@@ -8,11 +8,12 @@ export interface Correo {
   cuerpo: string;
 }
 
-// Cuenta de ejemplo para la barra lateral (por ahora datos de prueba).
+// Cuenta conectada; coincide con la struct Cuenta de src-tauri/src/db.rs
+// (lo que devuelve listar_cuentas).
 export interface Cuenta {
   id: number;
-  nombre: string;
   email: string;
+  proveedor: string;
 }
 
 // Contacto coincide con la struct Contacto de src-tauri/src/db.rs.
@@ -51,4 +52,5 @@ export type Vista =
   | "contactos"
   | "grupos"
   | "plantillas"
-  | "redactar";
+  | "redactar"
+  | "cuentas";

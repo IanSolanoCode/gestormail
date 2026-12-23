@@ -13,11 +13,12 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 - **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
 - **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.
 - **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos, selección de adjuntos con el diálogo del sistema (solo se guardan las rutas y se muestra su tamaño) y un resumen de envío simulado.
+- **Conexión de una cuenta de Gmail** con OAuth 2.0 para aplicaciones de escritorio (PKCE, `state`, callback local en `127.0.0.1`); el refresh token se guarda en el almacén de credenciales del sistema. Por ahora solo conecta la cuenta: no lee ni envía correos.
 - Documentación interna del proyecto en [`AGENTS.md`](AGENTS.md) y [`docs/PROGRESO.md`](docs/PROGRESO.md).
 
 ## Funciones planeadas
 
-- Conectar una cuenta real de Gmail (OAuth2, IMAP y SMTP, con credenciales en el almacén seguro del sistema).
+- IMAP y SMTP para Gmail usando la cuenta ya conectada.
 - Leer correos reales, marcar como leído y gestionar favoritos reflejados en el buzón.
 - Envío real de correos, incluidos los adjuntos seleccionados (limpiando el formulario solo tras un envío correcto).
 - Soporte para Microsoft y Yahoo.

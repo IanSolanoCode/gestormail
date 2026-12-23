@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
 import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
 
 // Estructura del componente:
-// - Recibe por props las cuentas de ejemplo (para el select "Desde").
+// - Recibe por props las cuentas conectadas (para el select "Desde").
 // - Habla con Rust para cargar contactos, grupos y plantillas.
 // - "Enviar" todavía no envía nada: solo calcula los destinatarios finales
 //   (resolviendo grupos y quitando repetidos) y muestra un resumen.
 
-// Props: cuentas de ejemplo que vienen de App.vue.
+// Props: cuentas conectadas que vienen de App.vue.
 const props = defineProps<{
   cuentas: Cuenta[];
 }>();
@@ -40,7 +40,22 @@ const grupos = ref<Grupo[]>([]);
 const plantillas = ref<Plantilla[]>([]);
 
 // --- Campos del formulario ---
-const cuentaOrigenId = ref(String(props.cuentas[0]?.id ?? ""));
+const cuentaOrigenId = ref("");
+
+// Las cuentas llegan del padre de forma asíncrona: si no hay una seleccionada
+// válida, elegimos la primera disponible; si no hay cuentas, queda vacío.
+watch(
+  () => props.cuentas,
+  (cuentas) => {
+    const sigueExistiendo = cuentas.some(
+      (c) => String(c.id) === cuentaOrigenId.value,
+    );
+    if (!sigueExistiendo) {
+      cuentaOrigenId.value = String(cuentas[0]?.id ?? "");
+    }
+  },
+  { immediate: true },
+);
 const destinatarios = ref<Destinatario[]>([]);
 // Miembros de cada grupo ya resueltos con contactos_de_grupo.
 // Clave: id del grupo, valor: lista de contactos.
@@ -367,18 +382,21 @@ function enviar() {
     <h2>Redactar correo</h2>
 
     <div class="formulario">
-      <!-- Cuenta de origen -->
+      <!-- Cuenta de origen: selector real o aviso si no hay cuentas -->
       <label class="campo">
         Desde
-        <select v-model="cuentaOrigenId">
+        <select v-if="props.cuentas.length" v-model="cuentaOrigenId">
           <option
             v-for="cuenta in props.cuentas"
             :key="cuenta.id"
             :value="String(cuenta.id)"
           >
-            {{ cuenta.nombre }} ({{ cuenta.email }})
+            {{ cuenta.email }} ({{ cuenta.proveedor }})
           </option>
         </select>
+        <p v-else class="aviso-sin-cuentas">
+          Conecta una cuenta en la sección Cuentas
+        </p>
       </label>
 
       <!-- Destinatarios en forma de chips -->
@@ -532,13 +550,21 @@ function enviar() {
       <p v-if="error" class="error">{{ error }}</p>
 
       <div class="acciones">
-        <button type="button" class="btn-enviar" @click="enviar">Enviar</button>
+        <!-- Sin cuentas conectadas no se puede enviar -->
+        <button
+          type="button"
+          class="btn-enviar"
+          :disabled="props.cuentas.length === 0"
+          @click="enviar"
+        >
+          Enviar
+        </button>
       </div>
 
       <!-- Resumen del envío simulado -->
       <div v-if="resumen" class="resumen">
         <h3>Resumen (envío simulado)</h3>
-        <p><strong>Desde:</strong> {{ resumen.origen.nombre }} ({{ resumen.origen.email }})</p>
+        <p><strong>Desde:</strong> {{ resumen.origen.email }} ({{ resumen.origen.proveedor }})</p>
         <p><strong>Destinatarios:</strong> {{ resumen.emails.length }}</p>
         <ul class="lista-emails">
           <li v-for="email in resumen.emails" :key="email">{{ email }}</li>
@@ -767,8 +793,23 @@ textarea {
   background-color: #646cff;
 }
 
-.btn-enviar:hover {
+.btn-enviar:hover:not(:disabled) {
   background-color: #535bf2;
+}
+
+.btn-enviar:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.aviso-sin-cuentas {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed #c27a00;
+  border-radius: 6px;
+  color: #c27a00;
+  font-size: 0.9rem;
+  font-weight: 600;
 }
 
 .error {

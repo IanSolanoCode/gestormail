@@ -9,8 +9,8 @@ Gestormail es un **cliente de correo de escritorio** (Tauri 2 + Vue 3 + TypeScri
 Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
-- La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y, en el futuro, las cuentas configuradas.
-- Estado actual: todo lo de correo es de prueba (`correos_de_prueba`, cuentas de ejemplo en `App.vue`). **Todavía no se conecta a ninguna cuenta real ni se envía nada.**
+- La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
+- Estado actual: las **cuentas ya son reales** (se conectan con OAuth2 de Google y se listan desde SQLite), pero los **correos siguen siendo de prueba** (`correos_de_prueba`) y **no se lee ni se envía nada** de los buzones reales.
 
 ## Stack y estructura
 
@@ -23,13 +23,22 @@ Carpetas y archivos importantes:
 ```
 src/
   main.ts                 Arranque de Vue (createApp(App).mount("#app")).
-  App.vue                 Estado raíz: cuentas de ejemplo, correos de prueba, correo seleccionado y vistaActual.
+  App.vue                 Estado raíz: cuentas reales (listar_cuentas; se recargan al recibir cuentasCambiadas
+                          de VistaCuentas), correos de prueba, correo seleccionado y vistaActual.
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
-  types.ts                Interfaces compartidas: Correo, Cuenta, Contacto, Grupo, Plantilla; tipo Vista.
+                          Pasa cuentas por props a VistaCuentas y VistaRedactar.
+  types.ts                Interfaces compartidas: Correo, Cuenta (id, email, proveedor), Contacto, Grupo,
+                          Plantilla, Adjunto; tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
+                          "redactar" | "cuentas").
   utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
   components/
-    SidebarCuentas.vue    Cuentas, botón Redactar, carpetas y opciones Contactos/Grupos/Plantillas.
-                          Props: cuentas, vistaActual. Emit: cambiarVista.
+    SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos,
+                          Spam, Enviados) y opciones Contactos, Grupos y Plantillas. Sin cuentas de ejemplo
+                          ni botón de Gmail. Props: vistaActual. Emit: cambiarVista.
+    VistaCuentas.vue      Dos paneles: botón "Agregar cuenta de Gmail" + lista de cuentas reales (email y
+                          proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
+                          Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
+                          "Ajustes de la cuenta" (Próximamente). Props: cuentas. Emit: cuentasCambiadas.
     ListaCorreos.vue      Lista de correos (v-for, negrita si no leído, resaltado del seleccionado).
                           Props: correos, correoSeleccionadoId. Emit: seleccionar.
     VisorCorreo.vue       Muestra remitente, asunto y cuerpo del correo seleccionado. Prop: correo.
@@ -37,14 +46,15 @@ src/
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
                           y sección "Probar la plantilla" con marcadores y vista previa.
-    VistaRedactar.vue     Redacción: Desde, chips de destinatarios (contacto, grupo o email a mano),
-                          plantilla con marcadores, contador de destinatarios únicos, adjuntos
-                          (selector del sistema; solo se guardan las rutas y metadatos) y resumen simulado.
+    VistaRedactar.vue     Redacción: Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
+                          chips de destinatarios (contacto, grupo o email a mano), plantilla con marcadores,
+                          contador de destinatarios únicos, adjuntos (selector del sistema; solo se guardan
+                          las rutas y metadatos) y resumen simulado.
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
   Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
-                          rusqlite (bundled).
+                          rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url, keyring.
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
   capabilities/default.json  Permisos de Tauri: core:default, opener:default y dialog:default.
   src/main.rs             Entrada del binario; llama a gestormail_lib::run().
@@ -52,21 +62,33 @@ src-tauri/
                           los comandos, structs Correo/InfoArchivo + comandos de prueba correos_de_prueba, greet
                           e info_archivo (metadatos de un archivo para adjuntos).
   src/db.rs               Todo lo de SQLite: EstadoDb(Mutex<Connection>), inicializar(), structs Contacto, Grupo
-                          (camelCase) y Plantilla, y los comandos de contactos, grupos y plantillas.
+                          (camelCase), Plantilla y Cuenta (camelCase), y los comandos de contactos, grupos,
+                          plantillas y cuentas (listar_cuentas, eliminar_cuenta).
+  src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
+                          callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
+                          tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
+                          almacén del sistema y comando conectar_cuenta_gmail.
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `correos_de_prueba`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`.
 
-Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto.
+Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `conectar_cuenta_gmail` usa el plugin opener desde Rust para abrir el navegador del sistema en la URL de autorización de Google.
+
+Credenciales de Google (reglas de seguridad):
+
+- `google_client.json` (cliente OAuth de escritorio descargado de Google Cloud Console) está en `app_data_dir/google_client.json`, **fuera del repositorio**. Se lee en tiempo de ejecución con serde; **nunca** se copia su contenido al código, al repo, a logs ni al chat. Para comprobar si existe, usar solo `Path::exists`.
+- Nunca imprimir, registrar ni mostrar `client_secret`, códigos de autorización, `access_token`, `refresh_token` ni `id_token`.
+- El **refresh token** se guarda en el almacén de credenciales del sistema con `keyring` (servicio `gestormail`, usuario = correo de la cuenta). `access_token` e `id_token` solo viven en memoria durante el canje. SQLite (`cuentas`) guarda únicamente `id`, `email` y `proveedor`.
+- `eliminar_cuenta` borra la fila de SQLite y también la credencial del almacén del sistema.
 
 Detalles de la base de datos:
 
 - Ruta: `app_data_dir()/gestormail.db`. En Windows: `C:\Users\<usuario>\AppData\Roaming\com.ian.gestormail\gestormail.db`. Está **fuera del repositorio**.
 - Al abrir se ejecuta `PRAGMA foreign_keys = ON;`.
-- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`) y `plantillas` (id, nombre UNIQUE, asunto, cuerpo).
+- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo) y `cuentas` (id, email UNIQUE, proveedor). Los tokens de las cuentas no se guardan en SQLite.
 - La conexión se comparte como estado de Tauri: `app.manage(EstadoDb(Mutex::new(conexion)))` y los comandos la reciben con `State<'_, EstadoDb>`.
 
 ## Comandos útiles
@@ -80,7 +102,7 @@ Desde la raíz del proyecto:
 ## Convenciones del proyecto
 
 - Componentes Vue con `<script setup lang="ts">` y TypeScript; tipos compartidos en `src/types.ts`.
-- Datos hacia abajo por **props** y eventos hacia arriba por **emits** (`defineProps`, `defineEmits`). Las vistas de contactos, grupos, plantillas y redactar hablan directamente con Rust; `App.vue` coordina la vista activa y los correos.
+- Datos hacia abajo por **props** y eventos hacia arriba por **emits** (`defineProps`, `defineEmits`). Las vistas de contactos, grupos, plantillas y cuentas hablan directamente con Rust; `App.vue` coordina la vista activa, los correos y las cuentas. Las cuentas se cargan una sola vez en `App.vue` (`listar_cuentas`) y se pasan por props a `VistaCuentas` y `VistaRedactar`; `VistaCuentas` avisa con `cuentasCambiadas` tras agregar o eliminar para que el padre recargue.
 - Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista` o `modo: "ninguno" | "ver" | "editar"`) en vez de varios booleanos.
 - Los comandos que pueden fallar devuelven `Result<T, String>` con mensajes claros en español; el frontend los llama con `invoke` dentro de `try/catch` y muestra `String(e)` en pantalla.
 - Structs de Rust que se envían a Vue llevan `#[derive(Serialize)]`. Si tienen campos compuestos, usar `#[serde(rename_all = "camelCase")]` (como `Grupo.total_contactos` → `totalContactos`); las interfaces de `types.ts` deben coincidir.
@@ -95,7 +117,7 @@ Desde la raíz del proyecto:
 - Escribe **comentarios breves en español** en el código nuevo.
 - Trabaja en **pasos pequeños** y verificables; no adelantes funcionalidades que no se pidieron.
 - **No hagas commit ni push sin que el usuario lo pida.** Si lo pide, explica antes qué hace cada comando de Git y muestra `git status`.
-- **Nunca subas `gestormail.db` ni credenciales** (tokens, contraseñas, secretos OAuth) al repositorio. La BD vive en `app_data_dir`; las credenciales futuras deberán ir al almacén seguro del sistema.
+- **Nunca subas `gestormail.db` ni credenciales** (tokens, contraseñas, secretos OAuth) al repositorio. La BD y `google_client.json` viven en `app_data_dir`; los refresh tokens van al almacén seguro del sistema. No leas ni muestres el contenido de `google_client.json` en el chat.
 - Antes de dar una tarea por terminada, verifica con `npm run build` si tocaste el frontend y con `cargo check` si tocaste Rust (o ambos si tocaste los dos). No inventes archivos, comandos ni funciones que no existan en el código.
 
 ## Al terminar cada tarea
