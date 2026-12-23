@@ -1,7 +1,47 @@
-# Tauri + Vue + TypeScript
+# Gestormail
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+Cliente de correo de escritorio para **unificar varias cuentas** (Gmail, Microsoft, Yahoo) en una sola aplicación, con **plantillas de correo con marcadores** `{{campo}}` y **contactos organizados en grupos**.
 
-## Recommended IDE Setup
+Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una base de datos local **SQLite** para los datos propios de la app (contactos, grupos, plantillas y, más adelante, cuentas configuradas). Los correos no se copian a esa base: la idea es leer y modificar directamente los buzones reales de cada proveedor.
 
-- [VS Code](https://code.visualstudio.com/) + [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+> **Estado: en desarrollo.** Todavía no se conecta a cuentas reales ni envía correos. La interfaz funciona con correos y cuentas de ejemplo.
+
+## Qué hay hecho
+
+- Interfaz de tres columnas: barra lateral de cuentas/carpetas, lista de correos y visor del correo seleccionado.
+- **Contactos** guardados en SQLite (agregar y listar, con aviso si el email ya existe).
+- **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
+- **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.
+- **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos y un resumen de envío simulado.
+- Documentación interna del proyecto en [`AGENTS.md`](AGENTS.md) y [`docs/PROGRESO.md`](docs/PROGRESO.md).
+
+## Funciones planeadas
+
+- Adjuntar archivos con el selector de Tauri.
+- Conectar una cuenta real de Gmail (OAuth2, IMAP y SMTP, con credenciales en el almacén seguro del sistema).
+- Leer correos reales, marcar como leído y gestionar favoritos reflejados en el buzón.
+- Envío real de correos (limpiando el formulario solo tras un envío correcto).
+- Soporte para Microsoft y Yahoo.
+- Publicar ejecutable e instalador en GitHub Releases.
+
+## Ejecutar en desarrollo
+
+Requisitos: Node.js, Rust y los [requisitos de Tauri 2](https://tauri.app/start/prerequisites/) para tu sistema. SQLite no hace falta instalarlo aparte: `rusqlite` lo compila dentro de la app.
+
+```bash
+npm install
+npm run tauri dev
+```
+
+Otros comandos útiles:
+
+```bash
+npm run build     # comprueba tipos de TypeScript y compila el frontend
+cargo check       # dentro de src-tauri/, comprueba el backend Rust
+```
+
+La base de datos local se crea sola al arrancar la app en la carpeta de datos de la aplicación (en Windows: `%APPDATA%\com.ian.gestormail\gestormail.db`) y no forma parte del repositorio.
+
+## Descargas
+
+**Aún no hay ningún ejecutable ni instalador publicado.** Cuando exista, se publicará en la sección de *Releases* de este repositorio.
