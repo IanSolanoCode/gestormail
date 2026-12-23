@@ -1,11 +1,13 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 mod db;
+mod google_auth;
 
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
-    crear_grupo, crear_plantilla, eliminar_plantilla, listar_contactos, listar_grupos,
-    listar_plantillas, quitar_contacto_de_grupo,
+    crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, listar_contactos,
+    listar_cuentas, listar_grupos, listar_plantillas, quitar_contacto_de_grupo,
 };
+use google_auth::conectar_cuenta_gmail;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -116,7 +118,10 @@ pub fn run() {
             listar_plantillas,
             actualizar_plantilla,
             eliminar_plantilla,
-            info_archivo
+            info_archivo,
+            conectar_cuenta_gmail,
+            listar_cuentas,
+            eliminar_cuenta
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

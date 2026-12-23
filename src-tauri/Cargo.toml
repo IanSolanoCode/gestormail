@@ -24,6 +24,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tauri-plugin-dialog = "2"
+# Cliente HTTP para el intercambio de tokens con Google (TLS con rustls, sin OpenSSL).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Runtime asíncrono para el servidor local de callback y las esperas con timeout.
+tokio = { version = "1", features = ["net", "time", "io-util", "rt-multi-thread"] }
+# SHA-256 para el code_challenge de PKCE (S256).
+sha2 = "0.10"
+# Codificación Base64URL sin relleno para PKCE, state y el payload del id_token.
+base64 = "0.22"
+# Generación de valores aleatorios seguros (code_verifier y state).
+rand = "0.9"
+# Construcción y parseo de URLs y sus parámetros de consulta.
+url = "2"
+# Acceso al almacén de credenciales del sistema (Windows Credential Manager, etc.).
+keyring = "3"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

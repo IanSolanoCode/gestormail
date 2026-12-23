@@ -1,5 +1,5 @@
 // Módulo de base de datos local (SQLite) para Gestormail.
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -36,6 +36,16 @@ pub struct Plantilla {
     pub nombre: String,
     pub asunto: String,
     pub cuerpo: String,
+}
+
+// Cuenta conectada. Solo guarda datos de identificación; los tokens viven
+// en el almacén de credenciales del sistema, nunca en SQLite.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Cuenta {
+    pub id: i64,
+    pub email: String,
+    pub proveedor: String,
 }
 
 // Devuelve la ruta del archivo gestormail.db dentro de la carpeta de datos
@@ -95,6 +105,13 @@ pub fn inicializar(app: &AppHandle) -> Result<(), String> {
                 nombre TEXT NOT NULL UNIQUE,
                 asunto TEXT NOT NULL,
                 cuerpo TEXT NOT NULL
+            );
+
+            -- Cuentas conectadas. Los tokens no se guardan aquí.
+            CREATE TABLE IF NOT EXISTS cuentas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                proveedor TEXT NOT NULL
             );",
         )
         .map_err(|e| format!("No se pudieron crear las tablas: {e}"))?;
@@ -166,6 +183,104 @@ pub fn listar_contactos(estado: State<'_, EstadoDb>) -> Result<Vec<Contacto>, St
     }
 
     Ok(contactos)
+}
+
+// Guarda o actualiza una cuenta de Gmail. Si el correo ya existe, actualiza
+// el proveedor y devuelve la misma fila (no duplica).
+pub fn guardar_cuenta_gmail(estado: &EstadoDb, email: &str) -> Result<Cuenta, String> {
+    let conexion = estado
+        .0
+        .lock()
+        .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
+
+    conexion
+        .execute(
+            "INSERT INTO cuentas (email, proveedor) VALUES (?1, 'gmail')
+             ON CONFLICT(email) DO UPDATE SET proveedor = excluded.proveedor",
+            params![email],
+        )
+        .map_err(|e| format!("Error al guardar la cuenta: {e}"))?;
+
+    conexion
+        .query_row(
+            "SELECT id, email, proveedor FROM cuentas WHERE email = ?1",
+            params![email],
+            |fila| {
+                Ok(Cuenta {
+                    id: fila.get(0)?,
+                    email: fila.get(1)?,
+                    proveedor: fila.get(2)?,
+                })
+            },
+        )
+        .map_err(|e| format!("Error al leer la cuenta guardada: {e}"))
+}
+
+// Lista las cuentas conectadas guardadas en SQLite.
+#[tauri::command]
+pub fn listar_cuentas(estado: State<'_, EstadoDb>) -> Result<Vec<Cuenta>, String> {
+    let conexion = estado
+        .0
+        .lock()
+        .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
+
+    let mut sentencia = conexion
+        .prepare("SELECT id, email, proveedor FROM cuentas ORDER BY id")
+        .map_err(|e| format!("Error al preparar la consulta: {e}"))?;
+
+    let filas = sentencia
+        .query_map([], |fila| {
+            Ok(Cuenta {
+                id: fila.get(0)?,
+                email: fila.get(1)?,
+                proveedor: fila.get(2)?,
+            })
+        })
+        .map_err(|e| format!("Error al consultar las cuentas: {e}"))?;
+
+    let mut cuentas = Vec::new();
+    for fila in filas {
+        cuentas.push(fila.map_err(|e| format!("Error al leer una cuenta: {e}"))?);
+    }
+
+    Ok(cuentas)
+}
+
+// Elimina una cuenta de SQLite y también su refresh token del almacén del sistema.
+#[tauri::command]
+pub fn eliminar_cuenta(estado: State<'_, EstadoDb>, id: i64) -> Result<(), String> {
+    // Primero buscamos el correo para saber qué credencial borrar.
+    let email = {
+        let conexion = estado
+            .0
+            .lock()
+            .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
+
+        conexion
+            .query_row(
+                "SELECT email FROM cuentas WHERE id = ?1",
+                params![id],
+                |fila| fila.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| format!("Error al consultar la cuenta: {e}"))?
+            .ok_or_else(|| format!("No existe una cuenta con el id {id}"))?
+    };
+
+    // Borramos el token del almacén de credenciales del sistema.
+    crate::google_auth::eliminar_refresh_token(&email)?;
+
+    // Y por último la fila de SQLite.
+    let conexion = estado
+        .0
+        .lock()
+        .map_err(|_| "No se pudo acceder a la base de datos".to_string())?;
+
+    conexion
+        .execute("DELETE FROM cuentas WHERE id = ?1", params![id])
+        .map_err(|e| format!("Error al eliminar la cuenta: {e}"))?;
+
+    Ok(())
 }
 
 // Crea una plantilla nueva. El nombre es UNIQUE, así que avisamos si ya existe.
