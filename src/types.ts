@@ -11,6 +11,28 @@ export interface Correo {
   favorito: boolean;
 }
 
+// Metadatos de un adjunto devueltos por obtener_correo (sin contenido).
+export interface AdjuntoInfo {
+  nombre: string;
+  tipo: string;
+  tamano: number;
+}
+
+// Correo completo devuelto por obtener_correo (coincide con CorreoCompleto
+// de src-tauri/src/correo_imap.rs; Rust lo serializa en camelCase).
+export interface CorreoCompleto {
+  uid: number;
+  remitente: string;
+  remitenteEmail: string;
+  para: string[];
+  cc: string[];
+  asunto: string;
+  fecha: string;
+  textoPlano: string | null;
+  html: string | null;
+  adjuntos: AdjuntoInfo[];
+}
+
 // Cuenta conectada; coincide con la struct Cuenta de src-tauri/src/db.rs
 // (lo que devuelve listar_cuentas).
 export interface Cuenta {

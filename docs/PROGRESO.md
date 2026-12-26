@@ -1,13 +1,13 @@
 # Progreso de Gestormail
 
-Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
+Estado del proyecto a 24 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
 
 ## Hecho
 
 - **Base del proyecto**: Tauri 2 + Vue 3 + TypeScript + Vite. Repositorio Git con rama `main` y remoto `origin` en GitHub (`IanSolanoCode/gestormail`).
 - **Interfaz de tres columnas**:
   - `SidebarCuentas`: opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos, Spam, Enviados) y opciones Contactos, Grupos y Plantillas. Sin cuentas de ejemplo.
-  - `ListaCorreos` + `VisorCorreo`: bandeja real de Gmail (ver más abajo). Los no leídos se muestran en negrita, los favoritos con estrella y la fecha de forma corta (hoy: hora; este año: día y mes; antes: fecha completa). El visor muestra las cabeceras y "Contenido disponible en el siguiente paso".
+  - `ListaCorreos` + `VisorCorreo`: bandeja real de Gmail (ver más abajo). Los no leídos se muestran en negrita, los favoritos con estrella y la fecha de forma corta (hoy: hora; este año: día y mes; antes: fecha completa). El visor muestra el contenido del correo seleccionado de forma segura (ver más abajo).
   - Navegación entre vistas controlada por `vistaActual` en `App.vue`; las cuentas reales se cargan en `App.vue` con `listar_cuentas` y se pasan por props a `VistaCuentas` y `VistaRedactar`.
 - **Base de datos SQLite local** (`src-tauri/src/db.rs`) con `rusqlite` (`bundled`):
   - Archivo `gestormail.db` en `app_data_dir` (fuera del repo).
@@ -49,16 +49,26 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
   - `correo_imap.rs`: comando `listar_correos(cuenta_id, ruta_imap, limite)` y struct `CorreoResumen` (`uid`, `remitente`, `remitenteEmail`, `asunto`, `fecha` ISO 8601, `leido`, `favorito`, con `camelCase`).
   - Abre la carpeta con `EXAMINE` (solo lectura), busca los UIDs, pide los últimos `limite` con `UID FETCH` de `UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]`, decodifica con `mail-parser` (palabras codificadas, direcciones y fechas) y hace `LOGOUT` siempre. Si el asunto queda vacío devuelve `"(sin asunto)"`; si `Date` no se puede interpretar usa `INTERNALDATE`; carpeta vacía devuelve lista vacía.
   - `App.vue`: `cuentaActiva` (por ahora la primera cuenta), `cargarCorreos` con `listar_correos` sobre `"INBOX"` y límite 50, estados "Cargando…" y error en pantalla; recarga al entrar en la vista de correos, al cambiar la cuenta activa o con el botón "Actualizar". Sin cuentas muestra "Conecta una cuenta en Cuentas".
-  - Se eliminó el comando `correos_de_prueba` y sus datos de ejemplo; `VisorCorreo` ya no usa `cuerpo` y muestra el aviso de siguiente paso.
+  - Se eliminó el comando `correos_de_prueba` y sus datos de ejemplo.
+- **Lectura del contenido de un correo (visor seguro)**:
+  - Backend `correo_imap.rs`: comando `obtener_correo(cuenta_id, ruta_imap, uid)` y structs `CorreoCompleto` (uid, remitente, remitenteEmail, para, cc, asunto, fecha, textoPlano, html, adjuntos) y `AdjuntoInfo` (nombre, tipo, tamano), con `camelCase`.
+  - Flujo solo lectura: `EXAMINE`, consulta `RFC822.SIZE` (si supera 25 MB devuelve "Este correo es demasiado grande para mostrarlo todavía."), descarga con `UID FETCH (INTERNALDATE BODY.PEEK[])` y analiza con `mail-parser`. Solo devuelve cuerpo y HTML reales; si no hay ninguno, `textoPlano` es "(Este correo no tiene contenido de texto.)". Los adjuntos son solo metadatos (sin contenido). `LOGOUT` siempre.
+  - Frontend `VisorCorreo.vue`: pide el contenido con `obtener_correo` (`INBOX`, cuenta activa), muestra "Cargando…" y errores, e ignora respuestas atrasadas comparando el `uid`. Cabecera con remitente (nombre y email), Para, Cc, fecha larga y asunto.
+  - Seguridad del cuerpo: si hay HTML se limpia con **DOMPurify** (sin scripts, formularios, iframes ni objetos; solo http, https, mailto y data:image) y se pinta en un `<iframe sandbox="allow-same-origin" srcdoc>` con CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'`. Si no hay HTML, el texto plano va en un `<pre>`. Nunca se usa `v-html`.
+  - Imágenes remotas bloqueadas por defecto; si el HTML las contiene se muestra "Se bloquearon las imágenes remotas para proteger tu privacidad" y el botón "Mostrar imágenes de este correo" regenera el `srcdoc` con `img-src data: https:` solo para ese correo.
+  - Enlaces: el padre escucha los clics del iframe (`allow-same-origin`), evita la navegación y abre la URL con `openUrl` del plugin opener solo si es `http`, `https` o `mailto`.
+  - Adjuntos: lista de nombre y tamaño legible con "Descarga disponible próximamente".
+  - `capabilities/default.json`: se sustituyó `opener:default` por `opener:allow-open-url` con scope explícito solo para `http://*`, `https://*` y `mailto:*` (permiso mínimo; ya no se incluye `reveal-item-in-dir`).
 - **Documentación**: `AGENTS.md`, `docs/PROGRESO.md` y `README.md`.
 
 ## Pendiente (orden sugerido)
 
-1. **Descargar el cuerpo del correo seleccionado** y mostrarlo en `VisorCorreo` (por ahora aviso de siguiente paso).
-2. **Marcar como leído y favoritos** reflejados en el buzón real.
-3. **SMTP para Gmail** y **envío real**: enviar desde "Redactar" con la cuenta de origen, leer y adjuntar de verdad los archivos elegidos, y limpiar los campos solo tras un envío exitoso.
-4. **Microsoft y Yahoo** como proveedores adicionales.
-5. **Ejecutable e instalador** publicados en GitHub Releases.
+1. **Marcar como leído y favoritos** reflejados en el buzón real.
+2. **Descargar adjuntos** desde el visor (por ahora solo se muestran nombre y tamaño).
+3. **Imágenes incrustadas `cid:`** en el visor (por ahora no se resuelven).
+4. **SMTP para Gmail** y **envío real**: enviar desde "Redactar" con la cuenta de origen, leer y adjuntar de verdad los archivos elegidos, y limpiar los campos solo tras un envío exitoso.
+5. **Microsoft y Yahoo** como proveedores adicionales.
+6. **Ejecutable e instalador** publicados en GitHub Releases.
 
 ## Decisiones de diseño tomadas y su motivo
 
@@ -81,13 +91,19 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
 - **Identificar correos por UID**: el UID es estable dentro de la carpeta (los números de secuencia cambian cuando se borran mensajes); ordenar por UID descendente da los mensajes más nuevos primero sin descargar todo.
 - **Solo cabeceras necesarias**: pedir `FROM SUBJECT DATE` reduce mucho los bytes transferidos frente a descargar el mensaje completo o todos los encabezados.
 - **`mail-parser`**: librería mantenida (Stalwart Labs) que decodifica palabras codificadas MIME (`=?UTF-8?...?=`), direcciones, fechas y charsets con la feature `full_encoding`; evita implementar a mano la decodificación de cabeceras.
+- **Nunca `v-html` con HTML de correos**: el HTML de un correo es contenido no confiable; se muestra en capas: DOMPurify elimina scripts/formularios/iframes/objetos y URLs peligrosas, el `<iframe sandbox="allow-same-origin">` sin `allow-scripts` aísla el documento, y la CSP dentro del `srcdoc` bloquea toda carga remota por defecto (`default-src 'none'`). El texto plano se pinta como texto.
+- **Imágenes remotas bloqueadas por defecto**: evitan píxeles de rastreo que avisan al remitente de que el correo se abrió; se pueden habilitar solo `https:` y solo para el correo actual, sin recordar la decisión.
+- **Ignorar respuestas atrasadas comparando el `uid`**: si el usuario cambia de correo mientras se descarga el anterior, la respuesta vieja se descarta para no mostrar contenido equivocado.
+- **Permiso mínimo de opener**: `opener:allow-open-url` con scope `http://*`, `https://*`, `mailto:*`; el frontend además valida el protocolo antes de llamar a `openUrl`.
+- **Límite de 25 MB para descargar un correo**: evita descargar mensajes enormes en memoria; se comprueba `RFC822.SIZE` antes de pedir el cuerpo.
 
 ## Problemas conocidos
 
 - En "Redactar", si se edita el asunto o el cuerpo a mano y después se escribe en un input de marcador, los campos se recalculan desde el texto original de la plantilla y esa edición manual se reemplaza.
 - La caché `contactosPorGrupo` de "Redactar" no se invalida si los miembros de un grupo cambian mientras la vista sigue montada; el contador y el resumen podrían quedar desactualizados hasta recargar.
 - No hay pruebas automatizadas (ni unitarias ni de integración) todavía.
-- La bandeja ya muestra cabeceras reales de Gmail, pero el visor todavía no muestra el cuerpo ("Contenido disponible en el siguiente paso") y no se envían correos.
+- El visor ya muestra el contenido del correo, pero las imágenes incrustadas con `cid:` no se muestran todavía (se bloquean por la CSP) y los adjuntos solo listan nombre y tamaño (sin descarga).
+- Los correos de más de 25 MB no se pueden abrir todavía.
 - La bandeja usa siempre la primera cuenta conectada (`cuentaActiva`) y la carpeta `INBOX`; aún no hay selector de cuenta ni de carpeta para la lista.
 - Para conectar Gmail hace falta colocar `google_client.json` (cliente OAuth de escritorio) en `app_data_dir`; si falta, el comando devuelve un error claro. Si el usuario ya autorizó la app y Google no devuelve `refresh_token`, hay que revocar el acceso en la cuenta de Google y reintentar.
 - La sección "Ajustes de la cuenta" es solo un espacio reservado ("Próximamente").
@@ -111,3 +127,4 @@ Estado del proyecto a 23 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-23 — IMAP de Gmail (listar carpetas)**: `correo_imap.rs` con TLS y XOAUTH2, comando `listar_carpetas` con detección de tipo por atributos IMAP, caché de access token solo en memoria (`EstadoTokens`) con renovación vía refresh token, botón temporal "Cargar carpetas" en `VistaCuentas`. Sin descargar correos todavía.
 - **2026-12-23 — Arreglo del almacén de credenciales de Windows**: `keyring` pasa a tener la feature `windows-native` (antes usaba el mock en memoria y el refresh token se perdía al reiniciar); `guardar_refresh_token` verifica el guardado leyendo de vuelta y devuelve un error claro si falla.
 - **2026-12-23 — Bandeja real de Gmail (solo cabeceras)**: comando `listar_correos` con `EXAMINE`, `UID FETCH`, `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]` y `mail-parser`; `App.vue` carga `INBOX` (límite 50) para la primera cuenta con estados de carga/error y botón Actualizar; `ListaCorreos` con fecha corta y estrella de favorito; eliminado `correos_de_prueba`; visor con aviso de siguiente paso.
+- **2026-12-24 — Lectura del contenido del correo**: comando `obtener_correo` con límite de 25 MB y `BODY.PEEK[]`, structs `CorreoCompleto`/`AdjuntoInfo`; visor con DOMPurify + iframe sandbox + CSP, texto plano en `<pre>`, imágenes remotas bloqueadas con botón por correo, enlaces interceptados hacia opener y lista de adjuntos sin descarga; permiso mínimo `opener:allow-open-url` con scope http/https/mailto.

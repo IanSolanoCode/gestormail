@@ -3,7 +3,7 @@ mod correo_imap;
 mod db;
 mod google_auth;
 
-use correo_imap::{listar_carpetas, listar_correos};
+use correo_imap::{listar_carpetas, listar_correos, obtener_correo};
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
     crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, listar_contactos,
@@ -84,7 +84,8 @@ pub fn run() {
             listar_cuentas,
             eliminar_cuenta,
             listar_carpetas,
-            listar_correos
+            listar_correos,
+            obtener_correo
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

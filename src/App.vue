@@ -127,8 +127,11 @@ function cambiarVista(vista: Vista) {
         @actualizar="cargarCorreos"
       />
 
-      <!-- Prop hacia abajo: el correo seleccionado (o null) -->
-      <VisorCorreo :correo="correoSeleccionado" />
+      <!-- Props hacia abajo: el correo seleccionado y la cuenta activa -->
+      <VisorCorreo
+        :correo="correoSeleccionado"
+        :cuenta-id="cuentaActiva?.id ?? null"
+      />
     </template>
 
     <!-- Vista de contactos: ocupa la columna central y la derecha -->

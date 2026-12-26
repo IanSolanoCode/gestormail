@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), se **listan carpetas reales de Gmail** y la **bandeja de entrada muestra las cabeceras reales** de los últimos 50 correos (remitente, asunto, fecha, leído, favorito) en modo solo lectura. Todavía **no se descargan cuerpos ni adjuntos** y **no se envía nada**. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), se **listan carpetas reales de Gmail**, la **bandeja muestra las cabeceras reales** de los últimos 50 correos y el **visor descarga y muestra el contenido** del correo seleccionado (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Todo es solo lectura (`EXAMINE` + `BODY.PEEK`), no se marca como leído, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -30,8 +30,10 @@ src/
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
-                          favorito), Cuenta (id, email, proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta;
-                          tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas").
+                          favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
+                          textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
+                          proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta; tipo Vista ("correos" |
+                          "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas").
   utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
   components/
     SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos,
@@ -46,8 +48,14 @@ src/
                           botón Actualizar, "Cargando…", errores y "Conecta una cuenta en Cuentas").
                           Props: correos, correoSeleccionadoUid, cargando, error, hayCuenta.
                           Emits: seleccionar, actualizar.
-    VisorCorreo.vue       Muestra remitente, asunto y fecha del correo seleccionado y el texto
-                          "Contenido disponible en el siguiente paso" (el cuerpo aún no se descarga). Prop: correo.
+    VisorCorreo.vue       Recibe correo y cuentaId; llama a obtener_correo (INBOX) e ignora respuestas
+                          atrasadas comparando el uid. Cabecera (De, Para, Cc, fecha larga, asunto), cuerpo:
+                          HTML saneado con DOMPurify dentro de <iframe sandbox="allow-same-origin" srcdoc>
+                          con CSP (default-src 'none'; img-src data: [https: si se permiten imágenes];
+                          style-src 'unsafe-inline'), o texto plano en <pre>. Nunca usa v-html. Imágenes
+                          remotas bloqueadas con aviso y botón por correo; clics en enlaces se interceptan y
+                          se abren con openUrl solo si son http/https/mailto. Lista adjuntos (nombre y tamaño)
+                          con "Descarga disponible próximamente".
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
@@ -64,7 +72,8 @@ src-tauri/
                           keyring (con feature "windows-native"), async-imap (runtime-tokio),
                           tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding).
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
-  capabilities/default.json  Permisos de Tauri: core:default, opener:default y dialog:default.
+  capabilities/default.json  Permisos de Tauri: core:default, dialog:default y opener:allow-open-url con
+                          scope solo http://*, https://* y mailto:* (mínimo para abrir enlaces con openUrl).
   src/main.rs             Entrada del binario; llama a gestormail_lib::run().
   src/lib.rs              run(): plugins dialog y opener, setup que inicializa la BD y registra EstadoTokens,
                           generate_handler con todos los comandos, struct InfoArchivo + greet e info_archivo
@@ -90,18 +99,31 @@ src-tauri/
                             INTERNALDATE y BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] (nunca marca leído),
                             decodifica cabeceras con mail-parser (asunto vacío -> "(sin asunto)"), ordena del
                             UID mayor al menor y hace LOGOUT siempre. Carpeta vacía -> lista vacía.
-                          - Los errores nunca incluyen remitentes, asuntos ni tokens; el contenido de los correos
-                            es privado y no debe imprimirse ni registrarse en logs.
+                          - obtener_correo(cuenta_id, ruta_imap, uid) -> CorreoCompleto (uid, remitente,
+                            remitenteEmail, para, cc, asunto, fecha, textoPlano, html, adjuntos). EXAMINE,
+                            consulta RFC822.SIZE y si supera 25 MB devuelve "Este correo es demasiado grande
+                            para mostrarlo todavía."; si no, UID FETCH (INTERNALDATE BODY.PEEK[]) y analiza con
+                            mail-parser. Solo toma partes reales Text/Html; si no hay ninguna devuelve
+                            textoPlano "(Este correo no tiene contenido de texto.)". adjuntos = Vec<AdjuntoInfo>
+                            (nombre, tipo, tamano) sin contenido. LOGOUT siempre.
+                          - Los errores nunca incluyen remitentes, asuntos, contenido, adjuntos ni tokens; el
+                            contenido de los correos es privado y no debe imprimirse ni registrarse en logs.
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`, `obtener_correo`.
 
-`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas` y `listar_correos` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
-Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` (`opener:default`) y `tauri-plugin-dialog` (`dialog:default`). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `conectar_cuenta_gmail` usa el plugin opener desde Rust para abrir el navegador del sistema en la URL de autorización de Google.
+Reglas de seguridad del visor de correo:
+
+- **Nunca usar `v-html`** con contenido de correos. El HTML del correo siempre pasa por DOMPurify y se muestra en `<iframe sandbox="allow-same-origin">` (sin `allow-scripts`) con `srcdoc` que incluye CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'` (o `img-src data: https:` si el usuario pulsa "Mostrar imágenes de este correo" para ese correo).
+- Las imágenes remotas están bloqueadas por defecto (píxeles de rastreo). Los enlaces del iframe se interceptan en el padre y solo se abren con el plugin opener si son `http`, `https` o `mailto`.
+- Limitación conocida: las imágenes incrustadas con `cid:` no se muestran todavía (el HTML saneado no las resuelve a datos) y la CSP las bloquea.
+
+Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` y `tauri-plugin-dialog`. Permisos en `capabilities/default.json`: `core:default`, `dialog:default` y `opener:allow-open-url` con scope explícito `http://*`, `https://*`, `mailto:*` (mínimo necesario; `conectar_cuenta_gmail` abre el navegador desde Rust sin pasar por capabilities). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `VisorCorreo` usa `openUrl` de `@tauri-apps/plugin-opener` para los enlaces de los correos.
 
 Credenciales de Google (reglas de seguridad):
 
@@ -139,6 +161,7 @@ Desde la raíz del proyecto:
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
 - `templates` de plantillas: los marcadores `{{campo}}` se guardan como texto plano y se procesan solo en el frontend con `src/utils/marcadores.ts`.
 - La interfaz está en español y los comentarios del código son breves y en español.
+- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
 
 ## Reglas para el asistente
 
