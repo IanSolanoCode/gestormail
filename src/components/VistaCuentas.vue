@@ -197,7 +197,7 @@ async function eliminarCuenta() {
 
         <ul v-if="carpetas.length" class="lista-carpetas">
           <li v-for="carpeta in carpetas" :key="carpeta.rutaImap" class="carpeta">
-            <span class="carpeta-nombre">{{ carpeta.nombre }}</span>
+            <span class="carpeta-nombre">{{ carpeta.nombreVisible || carpeta.nombre }}</span>
             <span class="carpeta-tipo">{{ carpeta.tipo }}</span>
           </li>
         </ul>

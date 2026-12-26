@@ -42,11 +42,27 @@ export interface Cuenta {
 }
 
 // Carpeta IMAP devuelta por listar_carpetas (coincide con la struct Carpeta de
-// src-tauri/src/correo_imap.rs; Rust la serializa como rutaImap).
+// src-tauri/src/correo_imap.rs). rutaImap es el nombre original de IMAP que se
+// usa en todos los comandos; nombreVisible es el nombre decodificado para UI.
 export interface Carpeta {
   nombre: string;
+  nombreVisible: string;
   rutaImap: string;
   tipo: string;
+}
+
+// Contadores de una carpeta obtenidos con estado_carpetas (STATUS).
+export interface EstadoCarpeta {
+  rutaImap: string;
+  total: number;
+  noLeidos: number;
+}
+
+// Página de correos devuelta por listar_correos.
+export interface PaginaCorreos {
+  correos: Correo[];
+  total: number;
+  hayMas: boolean;
 }
 
 // Contacto coincide con la struct Contacto de src-tauri/src/db.rs.

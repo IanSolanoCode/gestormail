@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), se **listan carpetas reales de Gmail**, la **bandeja muestra las cabeceras reales** de los últimos 50 correos y el **visor descarga y muestra el contenido** del correo seleccionado (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Todo es solo lectura (`EXAMINE` + `BODY.PEEK`), no se marca como leído, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Todo es solo lectura (`EXAMINE` + `BODY.PEEK` + `STATUS`), no se marca como leído, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -24,44 +24,63 @@ Carpetas y archivos importantes:
 src/
   main.ts                 Arranque de Vue (createApp(App).mount("#app")).
   App.vue                 Estado raíz: cuentas reales (listar_cuentas; se recargan al recibir cuentasCambiadas
-                          de VistaCuentas), cuentaActiva (por ahora la primera cuenta), correos reales de INBOX
-                          (listar_correos con límite 50; se recargan al entrar en la vista correos o cambiar
-                          cuentaActiva), cargandoCorreos, errorCorreos, correo seleccionado, vistaActual y
-                          modoCorreos ("lista" | "leyendo"). La vista de correos muestra una sola cosa a la vez:
-                          en "lista" ListaCorreos ocupa todo el ancho; al hacer clic pasa a "leyendo" y
-                          VisorCorreo ocupa todo el ancho con barra de volver. La flecha, @volver o Esc vuelven
-                          a "lista"; al cambiar de cuenta o de vista se resetea a "lista" sin selección.
-                          ListaCorreos se mantiene montada con v-show mientras se lee y App guarda/restaura su
-                          scrollTop con los métodos expuestos guardarScroll/restaurarScroll.
-                          También guarda cargarImagenesRemotas (por defecto true; se carga al montar con
-                          obtener_ajuste("cargar_imagenes_remotas")) y lo pasa por props a VisorCorreo y
-                          VistaAjustes; VistaAjustes avisa con @actualizar.
+                          de VistaCuentas), cuentaActiva (por ahora la primera cuenta), carpetas reales
+                          (listar_carpetas), estadosCarpetas/errorCarpetas (estado_carpetas), carpetaActiva
+                          (ruta IMAP original, por defecto "INBOX"), correos reales paginados de esa carpeta
+                          (listar_correos con desplazamiento/limite 50 -> PaginaCorreos: correos, total,
+                          hayMas), cargandoCorreos/cargandoMas/errorCorreos/errorCargarMas, correo
+                          seleccionado, vistaActual y modoCorreos ("lista" | "leyendo").
+                          La vista de correos muestra una sola cosa a la vez: en "lista" ListaCorreos ocupa
+                          todo el ancho; al hacer clic pasa a "leyendo" y VisorCorreo ocupa todo el ancho con
+                          barra de volver. La flecha, @volver o Esc vuelven a "lista"; al cambiar de cuenta,
+                          carpeta o vista se resetea a "lista" sin selección y se recarga (y al cambiar de
+                          cuenta se recargan carpetas y contadores). ListaCorreos se mantiene montada con
+                          v-show mientras se lee y App guarda/restaura su scrollTop; los correos ya cargados
+                          con "Cargar más" se conservan al volver. Las respuestas atrasadas de listar_correos
+                          se ignoran comparando secuencia, cuenta y carpeta. "Actualizar" recarga desde 0 y
+                          refresca contadores. También guarda cargarImagenesRemotas (por defecto true; se
+                          carga al montar con obtener_ajuste("cargar_imagenes_remotas")) y lo pasa por props a
+                          VisorCorreo y VistaAjustes; VistaAjustes avisa con @actualizar. Pasa carpetas,
+                          contadores, carpetaActiva y errorCarpetas a SidebarCuentas, y rutaImap a VisorCorreo.
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
                           textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
-                          proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta; tipo Vista ("correos" |
-                          "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas" | "ajustes").
+                          proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta (nombre, nombreVisible,
+                          rutaImap, tipo), EstadoCarpeta (rutaImap, total, noLeidos), PaginaCorreos (correos,
+                          total, hayMas); tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
+                          "redactar" | "cuentas" | "ajustes").
   utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
+  utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
+                          (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
+                          español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
   components/
-    SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos,
-                          Spam, Enviados), opciones Contactos, Grupos y Plantillas, y sección propia al final
-                          con la opción Ajustes. Sin cuentas de ejemplo ni botón de Gmail.
-                          Props: vistaActual. Emit: cambiarVista.
+    SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar; debajo las carpetas REALES de Gmail en
+                          orden fijo: Bandeja de entrada, Destacados, Enviados, Borradores, Spam, Papelera,
+                          Importantes, Todos los mensajes y después las etiquetas propias. Nombre amigable en
+                          español por tipo; contador de no leídos a la derecha en Bandeja de entrada, Spam,
+                          Borradores, Importantes y etiquetas. Resalta la carpeta activa. Si falla la carga
+                          muestra un error discreto y deja visible al menos Bandeja de entrada (INBOX).
+                          Opciones Contactos, Grupos y Plantillas y sección final Ajustes.
+                          Props: vistaActual, carpetas, estadosCarpetas, carpetaActiva, errorCarpetas.
+                          Emits: cambiarVista, seleccionarCarpeta(rutaImap).
     VistaCuentas.vue      Dos paneles: botón "Agregar cuenta de Gmail" + lista de cuentas reales (email y
                           proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
                           Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
                           "Ajustes de la cuenta" (Próximamente). Props: cuentas. Emit: cuentasCambiadas.
-    ListaCorreos.vue      Lista de la bandeja a todo el ancho (grid-column: 2 / -1). Cada fila: remitente
-                          a la izquierda (con estrella si favorito), asunto en el centro con ellipsis y fecha
-                          corta a la derecha (hoy: hora; este año: día y mes; antes: fecha completa); negrita
-                          si no leído; botón Actualizar arriba, "Cargando…", errores y "Conecta una cuenta en
-                          Cuentas". Expone guardarScroll/restaurarScroll para conservar el scrollTop.
-                          Props: correos, correoSeleccionadoUid, cargando, error, hayCuenta.
-                          Emits: seleccionar, actualizar.
-    VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo, cuentaId y
-                          cargarImagenesRemotas; emite "volver". Arriba: barra con flecha "←" (aria-label
+    ListaCorreos.vue      Lista de la carpeta activa a todo el ancho (grid-column: 2 / -1). Encabezado con
+                          nombre de la carpeta, rango "1–50 de N" y botón Actualizar. Cada fila: remitente a
+                          la izquierda (con estrella si favorito), asunto en el centro con ellipsis y fecha
+                          corta a la derecha; negrita si no leído. Al final botón "Cargar más" (o "Cargando…"
+                          deshabilitado) solo si hayMas; mensaje "Esta carpeta está vacía"; errores de carga y
+                          de cargar más. Expone guardarScroll/restaurarScroll.
+                          Props: nombreCarpeta, correos, total, hayMas, correoSeleccionadoUid, cargando,
+                          cargandoMas, error, errorCargarMas, hayCuenta.
+                          Emits: seleccionar, actualizar, cargarMas.
+    VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo, cuentaId, rutaImap
+                          (carpeta activa, no fija "INBOX") y cargarImagenesRemotas; emite "volver". Arriba:
+                          barra con flecha "←" (aria-label
                           "Volver a la bandeja") y asunto. Debajo: cabecera (De, Para, Cc, fecha larga,
                           asunto), cuerpo: HTML saneado con DOMPurify dentro de <iframe
                           sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none'; img-src data:
@@ -70,9 +89,9 @@ src/
                           está activo, img-src data: https: desde el inicio, sin aviso ni botón; si está
                           desactivado, imágenes remotas bloqueadas con aviso y botón por correo. Clics en
                           enlaces se interceptan y se abren con openUrl solo si son http/https/mailto. Esc
-                          dentro del iframe también emite "volver". Llama a obtener_correo (INBOX) e ignora
-                          respuestas atrasadas comparando el uid. Lista adjuntos (nombre y tamaño) con
-                          "Descarga disponible próximamente".
+                          dentro del iframe también emite "volver". Llama a obtener_correo con la ruta
+                          recibida (no fija "INBOX") e ignora respuestas atrasadas comparando uid, cuenta y
+                          carpeta. Lista adjuntos (nombre y tamaño) con "Descarga disponible próximamente".
     VistaAjustes.vue      Panel "Privacidad" con interruptor "Cargar imágenes remotas en los correos" y
                           texto de ayuda; al cambiarlo guarda con guardar_ajuste y emite @actualizar, con
                           errores en pantalla. Props: cargarImagenesRemotas. Emit: actualizar.
@@ -111,16 +130,24 @@ src-tauri/
                           con el refresh token mediante la función interna obtener_access_token (no es comando).
   src/correo_imap.rs      Conexión IMAP a imap.gmail.com:993 con TLS (tokio-rustls + certificados raíz del
                           sistema) y autenticación SASL XOAUTH2 (usuario + access token en memoria).
-                          - listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, rutaImap, tipo); el tipo se
-                            deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts, \Trash, \Junk,
-                            \Flagged, \All, \Important) y no del nombre; las demás son "etiqueta"; se ignoran
-                            las \Noselect.
-                          - listar_correos(cuenta_id, ruta_imap, limite) -> Vec<CorreoResumen> (uid, remitente,
-                            remitenteEmail, asunto, fecha ISO 8601, leido, favorito). Abre con EXAMINE (solo
-                            lectura), busca UIDs, pide los últimos `limite` con UID FETCH de UID, FLAGS,
-                            INTERNALDATE y BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] (nunca marca leído),
-                            decodifica cabeceras con mail-parser (asunto vacío -> "(sin asunto)"), ordena del
-                            UID mayor al menor y hace LOGOUT siempre. Carpeta vacía -> lista vacía.
+                          - listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, nombreVisible, rutaImap, tipo);
+                            el tipo se deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts, \Trash,
+                            \Junk, \Flagged, \All, \Important) y no del nombre; las demás son "etiqueta"; se
+                            ignoran las \Noselect. El nombre visible se decodifica de UTF-7 modificado de
+                            IMAP (RFC 3501) con `decodificar_utf7_modificado`; rutaImap guarda siempre el
+                            nombre original para todos los comandos.
+                          - estado_carpetas(cuenta_id, rutas) -> Vec<EstadoCarpeta> (rutaImap, total, noLeidos).
+                            Abre UNA conexión, hace STATUS (MESSAGES UNSEEN) de cada ruta (no abre la carpeta
+                            ni cambia banderas), omite las que fallan sin abortar las demás y hace LOGOUT
+                            siempre.
+                          - listar_correos(cuenta_id, ruta_imap, desplazamiento, limite) -> PaginaCorreos
+                            (correos, total, hayMas). EXAMINE da el total (EXISTS); calcula el rango de
+                            números de secuencia de los últimos `limite` desde `desplazamiento` y usa FETCH
+                            (no UID FETCH, porque el rango son números de secuencia) pidiendo UID, FLAGS,
+                            INTERNALDATE y BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] (nunca marca leído);
+                            sin UID SEARCH ALL. Decodifica cabeceras con mail-parser, ordena del UID mayor al
+                            menor y hace LOGOUT siempre. Carpeta vacía o desplazamiento >= total -> lista
+                            vacía sin error.
                           - obtener_correo(cuenta_id, ruta_imap, uid) -> CorreoCompleto (uid, remitente,
                             remitenteEmail, para, cc, asunto, fecha, textoPlano, html, adjuntos). EXAMINE,
                             consulta RFC822.SIZE y si supera 25 MB devuelve "Este correo es demasiado grande
@@ -135,9 +162,9 @@ src-tauri/
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`, `obtener_correo`, `obtener_ajuste`, `guardar_ajuste`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `obtener_ajuste`, `guardar_ajuste`.
 
-`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
@@ -186,6 +213,7 @@ Desde la raíz del proyecto:
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
 - `templates` de plantillas: los marcadores `{{campo}}` se guardan como texto plano y se procesan solo en el frontend con `src/utils/marcadores.ts`.
 - La interfaz está en español y los comentarios del código son breves y en español.
+- Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
 
 ## Reglas para el asistente

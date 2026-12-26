@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import type { Correo, Cuenta, Vista } from "./types";
+import type {
+  Carpeta,
+  Correo,
+  Cuenta,
+  EstadoCarpeta,
+  PaginaCorreos,
+  Vista,
+} from "./types";
+import { nombreAmigableCarpeta } from "./utils/carpetas";
 import SidebarCuentas from "./components/SidebarCuentas.vue";
 import ListaCorreos from "./components/ListaCorreos.vue";
 import VisorCorreo from "./components/VisorCorreo.vue";
@@ -19,10 +27,26 @@ const cuentas = ref<Cuenta[]>([]);
 // Cuenta activa para la bandeja: por ahora, la primera cuenta conectada.
 const cuentaActiva = computed(() => cuentas.value[0] ?? null);
 
-// Lista reactiva con los correos reales de la bandeja de entrada.
+// Carpetas reales de Gmail de la cuenta activa y sus contadores STATUS.
+const carpetas = ref<Carpeta[]>([]);
+const estadosCarpetas = ref<Record<string, EstadoCarpeta>>({});
+const errorCarpetas = ref("");
+
+// Carpeta activa: ruta IMAP original (por defecto INBOX).
+const carpetaActiva = ref("INBOX");
+
+// Lista reactiva con los correos reales de la carpeta activa.
 const correos = ref<Correo[]>([]);
+const totalCorreos = ref(0);
+const hayMas = ref(false);
 const cargandoCorreos = ref(false);
+const cargandoMas = ref(false);
 const errorCorreos = ref("");
+const errorCargarMas = ref("");
+
+// Secuencia para descartar respuestas atrasadas de listar_correos.
+let secuenciaCorreos = 0;
+let cuentaIdAnterior: number | null = null;
 
 // Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
 const correoSeleccionado = ref<Correo | null>(null);
@@ -41,6 +65,19 @@ const cargarImagenesRemotas = ref(true);
 
 // Vista principal activa: "correos" u otra vista de la app.
 const vistaActual = ref<Vista>("correos");
+
+// Nombre amigable (en español) de la carpeta activa para el encabezado de la lista.
+const nombreCarpetaActiva = computed(() => {
+  const encontrada = carpetas.value.find(
+    (carpeta) => carpeta.rutaImap === carpetaActiva.value,
+  );
+  if (encontrada) {
+    return nombreAmigableCarpeta(encontrada);
+  }
+  return carpetaActiva.value === "INBOX"
+    ? "Bandeja de entrada"
+    : carpetaActiva.value;
+});
 
 // Carga el ajuste desde SQLite al montar; si no existe, queda true.
 async function cargarAjusteImagenesRemotas() {
@@ -73,47 +110,239 @@ async function cargarCuentas() {
   }
 }
 
-// Pide a Rust las cabeceras de los últimos 50 correos de INBOX de la cuenta activa.
-async function cargarCorreos() {
+// Carga las carpetas reales de la cuenta activa y luego sus contadores.
+async function cargarCarpetas() {
   if (!cuentaActiva.value) {
+    carpetas.value = [];
+    estadosCarpetas.value = {};
+    errorCarpetas.value = "";
+    return;
+  }
+
+  errorCarpetas.value = "";
+
+  try {
+    const lista = await invoke<Carpeta[]>("listar_carpetas", {
+      cuentaId: cuentaActiva.value.id,
+    });
+    carpetas.value = lista;
+    await cargarEstadosCarpetas(lista.map((carpeta) => carpeta.rutaImap));
+  } catch (e) {
+    // Si falla la carga se avisa en la barra lateral (que deja Bandeja de entrada visible).
+    carpetas.value = [];
+    estadosCarpetas.value = {};
+    errorCarpetas.value = String(e);
+  }
+}
+
+// Pide total y no leídos de las carpetas con estado_carpetas (STATUS).
+async function cargarEstadosCarpetas(rutas?: string[]) {
+  const id = cuentaActiva.value?.id ?? null;
+  if (id === null) {
+    estadosCarpetas.value = {};
+    return;
+  }
+
+  const listaRutas = rutas ?? carpetas.value.map((carpeta) => carpeta.rutaImap);
+  if (listaRutas.length === 0) {
+    estadosCarpetas.value = {};
+    return;
+  }
+
+  try {
+    const estados = await invoke<EstadoCarpeta[]>("estado_carpetas", {
+      cuentaId: id,
+      rutas: listaRutas,
+    });
+
+    // Ignoramos si la cuenta cambió mientras se pedían los contadores.
+    if (cuentaActiva.value?.id !== id) {
+      return;
+    }
+
+    const mapa: Record<string, EstadoCarpeta> = {};
+    for (const estado of estados) {
+      mapa[estado.rutaImap] = estado;
+    }
+    estadosCarpetas.value = mapa;
+  } catch (e) {
+    if (cuentaActiva.value?.id !== id) {
+      return;
+    }
+    errorCarpetas.value = String(e);
+  }
+}
+
+// Pide la primera página (50 correos) de la carpeta activa y reinicia totales.
+async function cargarCorreos() {
+  const id = cuentaActiva.value?.id ?? null;
+  const ruta = carpetaActiva.value;
+  const solicitud = ++secuenciaCorreos;
+
+  errorCorreos.value = "";
+  errorCargarMas.value = "";
+
+  if (id === null) {
     correos.value = [];
-    correoSeleccionado.value = null;
-    errorCorreos.value = "";
+    totalCorreos.value = 0;
+    hayMas.value = false;
+    cargandoCorreos.value = false;
+    cargandoMas.value = false;
     return;
   }
 
   cargandoCorreos.value = true;
-  errorCorreos.value = "";
+  cargandoMas.value = false;
 
   try {
-    const lista = await invoke<Correo[]>("listar_correos", {
-      cuentaId: cuentaActiva.value.id,
-      rutaImap: "INBOX",
+    const pagina = await invoke<PaginaCorreos>("listar_correos", {
+      cuentaId: id,
+      rutaImap: ruta,
+      desplazamiento: 0,
       limite: 50,
     });
-    correos.value = lista;
+
+    // Respuesta atrasada: cambió la cuenta, la carpeta o hubo otra recarga.
+    if (
+      solicitud !== secuenciaCorreos ||
+      cuentaActiva.value?.id !== id ||
+      carpetaActiva.value !== ruta
+    ) {
+      return;
+    }
+
+    correos.value = pagina.correos;
+    totalCorreos.value = pagina.total;
+    hayMas.value = pagina.hayMas;
 
     // Si el correo seleccionado ya no está en la lista, quitamos la selección.
     if (
       correoSeleccionado.value &&
-      !lista.some((c) => c.uid === correoSeleccionado.value?.uid)
+      !pagina.correos.some((c) => c.uid === correoSeleccionado.value?.uid)
     ) {
       correoSeleccionado.value = null;
     }
   } catch (e) {
+    if (
+      solicitud !== secuenciaCorreos ||
+      cuentaActiva.value?.id !== id ||
+      carpetaActiva.value !== ruta
+    ) {
+      return;
+    }
     correos.value = [];
-    correoSeleccionado.value = null;
+    totalCorreos.value = 0;
+    hayMas.value = false;
     errorCorreos.value = String(e);
   } finally {
-    cargandoCorreos.value = false;
+    if (solicitud === secuenciaCorreos) {
+      cargandoCorreos.value = false;
+    }
   }
 }
 
-// Al cambiar la cuenta activa o la vista: volver siempre a "lista" sin selección.
-// Además recarga la bandeja cuando se entra en la vista de correos.
+// Pide el siguiente bloque de 50 correos y lo añade sin duplicar UIDs.
+async function cargarMasCorreos() {
+  const id = cuentaActiva.value?.id ?? null;
+  const ruta = carpetaActiva.value;
+  if (
+    id === null ||
+    cargandoMas.value ||
+    cargandoCorreos.value ||
+    !hayMas.value
+  ) {
+    return;
+  }
+
+  const solicitud = secuenciaCorreos;
+  const desplazamiento = correos.value.length;
+  cargandoMas.value = true;
+  errorCargarMas.value = "";
+
+  try {
+    const pagina = await invoke<PaginaCorreos>("listar_correos", {
+      cuentaId: id,
+      rutaImap: ruta,
+      desplazamiento,
+      limite: 50,
+    });
+
+    if (
+      solicitud !== secuenciaCorreos ||
+      cuentaActiva.value?.id !== id ||
+      carpetaActiva.value !== ruta
+    ) {
+      return;
+    }
+
+    const existentes = new Set(correos.value.map((correo) => correo.uid));
+    const nuevos = pagina.correos.filter(
+      (correo) => !existentes.has(correo.uid),
+    );
+    correos.value = [...correos.value, ...nuevos];
+    totalCorreos.value = pagina.total;
+    hayMas.value = pagina.hayMas;
+  } catch (e) {
+    if (
+      solicitud !== secuenciaCorreos ||
+      cuentaActiva.value?.id !== id ||
+      carpetaActiva.value !== ruta
+    ) {
+      return;
+    }
+    errorCargarMas.value = String(e);
+  } finally {
+    if (solicitud === secuenciaCorreos) {
+      cargandoMas.value = false;
+    }
+  }
+}
+
+// Botón Actualizar: recarga desde el principio y refresca los contadores.
+async function actualizarBandeja() {
+  errorCarpetas.value = "";
+  await cargarCorreos();
+  if (carpetas.value.length > 0) {
+    await cargarEstadosCarpetas();
+  } else {
+    await cargarCarpetas();
+  }
+}
+
+// Emits: SidebarCuentas avisa con la ruta real de la carpeta elegida.
+function seleccionarCarpeta(rutaImap: string) {
+  if (vistaActual.value === "correos" && carpetaActiva.value === rutaImap) {
+    return;
+  }
+  if (carpetaActiva.value !== rutaImap) {
+    carpetaActiva.value = rutaImap;
+  }
+  if (vistaActual.value !== "correos") {
+    vistaActual.value = "correos";
+  }
+}
+
+// Al cambiar la cuenta, la carpeta activa o la vista: volver siempre a "lista"
+// sin selección. Si cambia la cuenta se recargan carpetas y contadores; si la
+// vista es "correos", se recarga la página de la carpeta activa.
 watch(
-  [() => cuentaActiva.value?.id ?? null, vistaActual],
-  ([, vista]) => {
+  [
+    () => cuentaActiva.value?.id ?? null,
+    () => carpetaActiva.value,
+    () => vistaActual.value,
+  ],
+  ([id, , vista]) => {
+    const cambioCuenta = id !== cuentaIdAnterior;
+    cuentaIdAnterior = id;
+
+    if (cambioCuenta) {
+      cargarCarpetas();
+      if (carpetaActiva.value !== "INBOX") {
+        carpetaActiva.value = "INBOX";
+        return;
+      }
+    }
+
     modoCorreos.value = "lista";
     correoSeleccionado.value = null;
     if (vista === "correos") {
@@ -175,7 +404,12 @@ function cambiarVista(vista: Vista) {
          Emits hacia arriba: @cambiar-vista actualiza la vista principal -->
     <SidebarCuentas
       :vista-actual="vistaActual"
+      :carpetas="carpetas"
+      :estados-carpetas="estadosCarpetas"
+      :carpeta-activa="carpetaActiva"
+      :error-carpetas="errorCarpetas"
       @cambiar-vista="cambiarVista"
+      @seleccionar-carpeta="seleccionarCarpeta"
     />
 
     <template v-if="vistaActual === 'correos'">
@@ -184,13 +418,19 @@ function cambiarVista(vista: Vista) {
       <ListaCorreos
         v-show="modoCorreos === 'lista'"
         ref="listaRef"
+        :nombre-carpeta="nombreCarpetaActiva"
         :correos="correos"
+        :total="totalCorreos"
+        :hay-mas="hayMas"
         :correo-seleccionado-uid="correoSeleccionado?.uid ?? null"
         :cargando="cargandoCorreos"
+        :cargando-mas="cargandoMas"
         :error="errorCorreos"
+        :error-cargar-mas="errorCargarMas"
         :hay-cuenta="cuentaActiva !== null"
         @seleccionar="seleccionarCorreo"
-        @actualizar="cargarCorreos"
+        @actualizar="actualizarBandeja"
+        @cargar-mas="cargarMasCorreos"
       />
 
       <!-- Modo "leyendo": el visor ocupa todo el ancho disponible -->
@@ -198,6 +438,7 @@ function cambiarVista(vista: Vista) {
         v-if="modoCorreos === 'leyendo'"
         :correo="correoSeleccionado"
         :cuenta-id="cuentaActiva?.id ?? null"
+        :ruta-imap="carpetaActiva"
         :cargar-imagenes-remotas="cargarImagenesRemotas"
         @volver="volverALista"
       />

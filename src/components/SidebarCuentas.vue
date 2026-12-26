@@ -1,28 +1,101 @@
 <script setup lang="ts">
-import type { Vista } from "../types";
+import { computed } from "vue";
+import type { Carpeta, EstadoCarpeta, Vista } from "../types";
+import {
+  NOMBRES_CARPETA,
+  ORDEN_CARPETAS_ESPECIALES,
+  TIPOS_CON_NO_LEIDOS,
+  nombreAmigableCarpeta,
+} from "../utils/carpetas";
 
 // Estructura del componente:
-// - Recibe por props la vista actual que controla App.vue.
-// - Muestra el botón Redactar, las carpetas y las opciones de la app.
-// - Emite "cambiarVista" cuando se hace clic en una opción navegable.
+// - Recibe por props la vista actual, las carpetas reales de Gmail, sus
+//   contadores, la carpeta activa y el posible error de carga.
+// - Muestra el botón Redactar, las carpetas reales ordenadas en español,
+//   las opciones de la app y Ajustes.
+// - Emite "cambiarVista" y "seleccionarCarpeta".
 
 // Props: datos que el componente padre pasa hacia abajo.
 const props = defineProps<{
   vistaActual: Vista;
+  carpetas: Carpeta[];
+  estadosCarpetas: Record<string, EstadoCarpeta>;
+  carpetaActiva: string;
+  errorCarpetas: string;
 }>();
 
 // Emits: eventos que este componente lanza hacia arriba (al padre).
 const emit = defineEmits<{
   cambiarVista: [vista: Vista];
+  seleccionarCarpeta: [rutaImap: string];
 }>();
 
-// Opciones de navegación. Solo las que tienen "vista" cambian la vista principal.
-const carpetas: { nombre: string; vista?: Vista }[] = [
-  { nombre: "Bandeja de entrada", vista: "correos" },
-  { nombre: "Favoritos" },
-  { nombre: "Spam" },
-  { nombre: "Enviados" },
-];
+interface CarpetaMostrada {
+  rutaImap: string;
+  nombre: string;
+  mostrarNoLeidos: boolean;
+}
+
+// Carpetas reales ordenadas: primero las especiales con nombre amigable en
+// español y debajo las etiquetas propias del usuario. Si no llegó ninguna
+// Bandeja de entrada (por ejemplo falló la carga), se deja visible INBOX.
+const carpetasMostradas = computed<CarpetaMostrada[]>(() => {
+  const porTipo = new Map<string, Carpeta>();
+  for (const carpeta of props.carpetas) {
+    if (carpeta.tipo !== "etiqueta" && !porTipo.has(carpeta.tipo)) {
+      porTipo.set(carpeta.tipo, carpeta);
+    }
+  }
+
+  if (!porTipo.has("inbox")) {
+    porTipo.set("inbox", {
+      nombre: "INBOX",
+      nombreVisible: "Bandeja de entrada",
+      rutaImap: "INBOX",
+      tipo: "inbox",
+    });
+  }
+
+  const resultado: CarpetaMostrada[] = [];
+  for (const tipo of ORDEN_CARPETAS_ESPECIALES) {
+    const carpeta = porTipo.get(tipo);
+    if (!carpeta) {
+      continue;
+    }
+    resultado.push({
+      rutaImap: carpeta.rutaImap,
+      nombre: NOMBRES_CARPETA[tipo] ?? nombreAmigableCarpeta(carpeta),
+      mostrarNoLeidos: TIPOS_CON_NO_LEIDOS.has(tipo),
+    });
+  }
+
+  const etiquetas = props.carpetas
+    .filter((carpeta) => carpeta.tipo === "etiqueta")
+    .slice()
+    .sort((a, b) =>
+      nombreAmigableCarpeta(a).localeCompare(nombreAmigableCarpeta(b), "es"),
+    );
+
+  for (const etiqueta of etiquetas) {
+    resultado.push({
+      rutaImap: etiqueta.rutaImap,
+      nombre: nombreAmigableCarpeta(etiqueta),
+      mostrarNoLeidos: true,
+    });
+  }
+
+  return resultado;
+});
+
+// No leídos de una carpeta según los contadores cargados con estado_carpetas.
+function contadorNoLeidos(rutaImap: string): number {
+  return props.estadosCarpetas[rutaImap]?.noLeidos ?? 0;
+}
+
+// Al hacer clic en una carpeta real avisamos al padre con su ruta original.
+function seleccionarCarpeta(rutaImap: string) {
+  emit("seleccionarCarpeta", rutaImap);
+}
 
 // Opciones que abren otras vistas de la app (mismo patrón que las carpetas).
 const opciones: { nombre: string; vista: Vista }[] = [
@@ -69,17 +142,34 @@ function seleccionarOpcion(vista?: Vista) {
       </button>
 
       <ul class="carpetas">
-        <!-- Bandeja de entrada vuelve a la vista de correos -->
+        <!-- Carpetas reales de Gmail: especiales primero y etiquetas debajo -->
         <li
-          v-for="carpeta in carpetas"
-          :key="carpeta.nombre"
-          class="carpeta"
-          :class="{ activa: carpeta.vista === props.vistaActual }"
-          @click="seleccionarOpcion(carpeta.vista)"
+          v-for="carpeta in carpetasMostradas"
+          :key="carpeta.rutaImap"
+          class="carpeta carpeta-fila"
+          :class="{
+            activa:
+              props.vistaActual === 'correos' &&
+              carpeta.rutaImap === props.carpetaActiva,
+          }"
+          @click="seleccionarCarpeta(carpeta.rutaImap)"
         >
-          {{ carpeta.nombre }}
+          <span class="carpeta-nombre">{{ carpeta.nombre }}</span>
+          <span
+            v-if="
+              carpeta.mostrarNoLeidos &&
+              contadorNoLeidos(carpeta.rutaImap) > 0
+            "
+            class="contador"
+          >
+            {{ contadorNoLeidos(carpeta.rutaImap) }}
+          </span>
         </li>
       </ul>
+
+      <p v-if="props.errorCarpetas" class="error-carpetas">
+        No se pudieron cargar las carpetas.
+      </p>
     </section>
 
     <section>
@@ -166,6 +256,33 @@ ul {
 
 .carpeta:hover {
   background-color: rgba(100, 108, 255, 0.12);
+}
+
+.carpeta-fila {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.carpeta-nombre {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contador {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.error-carpetas {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+  color: #d33a3a;
+  opacity: 0.85;
 }
 
 /* Resalta la carpeta u opción que corresponde a la vista actual */

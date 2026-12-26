@@ -1,10 +1,12 @@
 // Conexión IMAP a Gmail con OAuth2 (SASL XOAUTH2) sobre TLS.
-// Por ahora solo se listan las carpetas; todavía no se descargan correos.
+// Todo es solo lectura: EXAMINE, STATUS y BODY.PEEK; nunca se marca como leído.
 //
 // Seguridad: el access token se recibe en memoria desde google_auth y se usa
 // solo para autenticar la conexión. Nunca se registra ni se devuelve a Vue.
 
 use async_imap::types::{Fetch, Flag, Name, NameAttribute};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use async_imap::Authenticator;
 use futures_util::TryStreamExt;
 use mail_parser::{MessageParser, PartKind};
@@ -27,13 +29,33 @@ const PUERTO_IMAP: u16 = 993;
 // Tamaño máximo del mensaje completo que aceptamos descargar (25 MB).
 const TAMANO_MAXIMO_CORREO: u32 = 25 * 1024 * 1024;
 
-// Carpeta devuelta al frontend. ruta_imap viaja como "rutaImap" (camelCase).
+// Carpeta devuelta al frontend. ruta_imap es el nombre IMAP original (se usa
+// en todos los comandos); nombre_visible es el nombre decodificado para mostrar.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Carpeta {
     pub nombre: String,
+    pub nombre_visible: String,
     pub ruta_imap: String,
     pub tipo: String,
+}
+
+// Contadores de una carpeta obtenidos con STATUS (no marca nada como leído).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EstadoCarpeta {
+    pub ruta_imap: String,
+    pub total: u32,
+    pub no_leidos: u32,
+}
+
+// Página de correos devuelta por listar_correos.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaginaCorreos {
+    pub correos: Vec<CorreoResumen>,
+    pub total: u32,
+    pub hay_mas: bool,
 }
 
 // Resumen de un correo para la lista de la bandeja (solo cabeceras y banderas).
@@ -209,6 +231,51 @@ fn tipo_de_carpeta(nombre: &str, atributos: &[NameAttribute<'_>]) -> &'static st
     }
 }
 
+// Decodifica el UTF-7 modificado de IMAP (RFC 3501) solo para mostrar nombres:
+// los caracteres normales quedan igual, "&-" es un '&' literal y "&...-" es
+// Base64 modificado (',' en vez de '/' y sin '=') con texto UTF-16BE.
+fn decodificar_utf7_modificado(nombre: &str) -> String {
+    let mut resultado = String::with_capacity(nombre.len());
+    let mut resto = nombre;
+
+    while let Some(pos) = resto.find('&') {
+        resultado.push_str(&resto[..pos]);
+        let despues = &resto[pos + 1..];
+
+        // Si no hay '-' de cierre, devolvemos el nombre original sin tocar.
+        let Some(fin) = despues.find('-') else {
+            return nombre.to_string();
+        };
+
+        let codificado = &despues[..fin];
+        if codificado.is_empty() {
+            // "&-" representa un '&' literal.
+            resultado.push('&');
+        } else {
+            let mut b64 = codificado.replace(',', "/");
+            while b64.len() % 4 != 0 {
+                b64.push('=');
+            }
+            let Ok(bytes) = STANDARD.decode(b64.as_bytes()) else {
+                return nombre.to_string();
+            };
+            if bytes.len() % 2 != 0 {
+                return nombre.to_string();
+            }
+            let unidades: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|par| u16::from_be_bytes([par[0], par[1]]))
+                .collect();
+            resultado.push_str(&String::from_utf16_lossy(&unidades));
+        }
+
+        resto = &despues[fin + 1..];
+    }
+
+    resultado.push_str(resto);
+    resultado
+}
+
 // Convierte los nombres IMAP en carpetas, ignorando las que tienen \Noselect.
 fn construir_carpetas(nombres: Vec<Name>) -> Vec<Carpeta> {
     let mut carpetas = Vec::new();
@@ -223,9 +290,11 @@ fn construir_carpetas(nombres: Vec<Name>) -> Vec<Carpeta> {
         }
 
         let ruta = nombre.name().to_string();
+        let nombre_visible = decodificar_utf7_modificado(&ruta);
         let tipo = tipo_de_carpeta(&ruta, atributos).to_string();
         carpetas.push(Carpeta {
             nombre: ruta.clone(),
+            nombre_visible,
             ruta_imap: ruta,
             tipo,
         });
@@ -308,50 +377,41 @@ fn resumir_correo(fetch: &Fetch) -> Option<CorreoResumen> {
     })
 }
 
-// Abre la carpeta en solo lectura (EXAMINE), busca los UIDs y pide solo las
-// cabeceras necesarias con BODY.PEEK para no marcar nada como leído.
-async fn obtener_correos(
+// Abre la carpeta en solo lectura (EXAMINE) y pide una página de correos por
+// número de secuencia (los más recientes primero), sin UID SEARCH ALL.
+async fn obtener_pagina_correos(
     sesion: &mut async_imap::Session<TlsStream<TcpStream>>,
     ruta_imap: &str,
+    desplazamiento: u32,
     limite: u32,
-) -> Result<Vec<CorreoResumen>, String> {
-    if limite == 0 {
-        return Ok(Vec::new());
-    }
-
+) -> Result<PaginaCorreos, String> {
     // EXAMINE abre la carpeta en modo solo lectura (no cambia \Seen ni \Recent).
-    sesion.examine(ruta_imap).await.map_err(|e| {
+    let buzon = sesion.examine(ruta_imap).await.map_err(|e| {
         format!("No se pudo abrir la carpeta '{ruta_imap}' en modo de solo lectura: {e}")
     })?;
+    let total = buzon.exists;
 
-    // Buscamos todos los UIDs y nos quedamos con los `limite` más altos
-    // (en Gmail los UIDs más altos son los mensajes más recientes).
-    let encontrados = sesion
-        .uid_search("ALL")
-        .await
-        .map_err(|e| format!("No se pudieron buscar los correos de la carpeta: {e}"))?;
-
-    let mut uids: Vec<u32> = encontrados.into_iter().collect();
-    uids.sort_unstable();
-
-    if uids.is_empty() {
-        // Carpeta vacía: lista vacía, no es un error.
-        return Ok(Vec::new());
+    // Carpeta vacía, desplazamiento fuera de rango o límite 0: página vacía.
+    if total == 0 || limite == 0 || desplazamiento >= total {
+        return Ok(PaginaCorreos {
+            correos: Vec::new(),
+            total,
+            hay_mas: false,
+        });
     }
 
-    let inicio = uids.len().saturating_sub(limite as usize);
-    let seleccionados = &uids[inicio..];
-    let conjunto_uids = seleccionados
-        .iter()
-        .map(|uid| uid.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+    // Números de secuencia de los `limite` mensajes más recientes a partir de
+    // `desplazamiento`: el más reciente es `total`, el siguiente `total - 1`...
+    let fin = total.saturating_sub(desplazamiento);
+    let inicio = fin.saturating_sub(limite).saturating_add(1);
+    let rango_secuencias = format!("{inicio}:{fin}");
 
-    // Pedimos UID, banderas, fecha interna y solo From/Subject/Date de la
-    // cabecera, usando BODY.PEEK para no marcar como leído.
+    // OJO: el rango son números de secuencia, así que se usa FETCH (no UID
+    // FETCH, que interpretaría el rango como UIDs). Pedimos el ítem UID para
+    // obtener el UID real de cada mensaje.
     let consulta = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])";
     let mut flujo = sesion
-        .uid_fetch(&conjunto_uids, consulta)
+        .fetch(&rango_secuencias, consulta)
         .await
         .map_err(|e| format!("No se pudieron pedir las cabeceras de los correos: {e}"))?;
 
@@ -368,7 +428,35 @@ async fn obtener_correos(
 
     // Del más nuevo al más antiguo (UID mayor primero).
     correos.sort_by(|a, b| b.uid.cmp(&a.uid));
-    Ok(correos)
+
+    let hay_mas = desplazamiento.saturating_add(limite) < total;
+    Ok(PaginaCorreos {
+        correos,
+        total,
+        hay_mas,
+    })
+}
+
+// Pide con STATUS (MESSAGES UNSEEN) los contadores de varias rutas usando la
+// misma conexión ya autenticada. STATUS no abre la carpeta ni cambia banderas.
+// Si una carpeta falla, se omite sin abortar las demás.
+async fn obtener_estados_carpetas(
+    sesion: &mut async_imap::Session<TlsStream<TcpStream>>,
+    rutas: &[String],
+) -> Vec<EstadoCarpeta> {
+    let mut estados = Vec::new();
+
+    for ruta in rutas {
+        if let Ok(buzon) = sesion.status(ruta.as_str(), "(MESSAGES UNSEEN)").await {
+            estados.push(EstadoCarpeta {
+                ruta_imap: ruta.clone(),
+                total: buzon.exists,
+                no_leidos: buzon.unseen.unwrap_or(0),
+            });
+        }
+    }
+
+    estados
 }
 
 // Convierte en Vec<String> los emails de una lista de direcciones (Para/Cc).
@@ -593,8 +681,8 @@ pub async fn listar_carpetas(
     resultado
 }
 
-// Comando Tauri: lista los últimos `limite` correos de una carpeta (solo
-// cabeceras, sin cuerpos ni adjuntos). La carpeta se abre en solo lectura.
+// Comando Tauri: lista una página de correos de una carpeta (solo cabeceras,
+// sin cuerpos ni adjuntos). La carpeta se abre en solo lectura (EXAMINE).
 #[tauri::command]
 pub async fn listar_correos(
     app: AppHandle,
@@ -602,8 +690,9 @@ pub async fn listar_correos(
     tokens: State<'_, EstadoTokens>,
     cuenta_id: i64,
     ruta_imap: String,
+    desplazamiento: u32,
     limite: u32,
-) -> Result<Vec<CorreoResumen>, String> {
+) -> Result<PaginaCorreos, String> {
     // 1. Cuenta de Gmail conectada.
     let cuenta = db::obtener_cuenta(&estado, cuenta_id)?;
     if cuenta.proveedor != "gmail" {
@@ -616,13 +705,39 @@ pub async fn listar_correos(
     // 3. Conexión TLS + XOAUTH2.
     let mut sesion = conectar_y_autenticar(&cuenta.email, &access_token).await?;
 
-    // 4. EXAMINE + UID SEARCH + UID FETCH con BODY.PEEK.
-    let resultado = obtener_correos(&mut sesion, &ruta_imap, limite).await;
+    // 4. EXAMINE + FETCH por rango de secuencia con BODY.PEEK.
+    let resultado = obtener_pagina_correos(&mut sesion, &ruta_imap, desplazamiento, limite).await;
 
     // 5. LOGOUT siempre, aunque la consulta haya fallado.
     let _ = sesion.logout().await;
 
     resultado
+}
+
+// Comando Tauri: contadores (total y no leídos) de varias carpetas usando UNA
+// sola conexión y STATUS (MESSAGES UNSEEN). No marca nada como leído.
+#[tauri::command]
+pub async fn estado_carpetas(
+    app: AppHandle,
+    estado: State<'_, EstadoDb>,
+    tokens: State<'_, EstadoTokens>,
+    cuenta_id: i64,
+    rutas: Vec<String>,
+) -> Result<Vec<EstadoCarpeta>, String> {
+    let cuenta = db::obtener_cuenta(&estado, cuenta_id)?;
+    if cuenta.proveedor != "gmail" {
+        return Err("Por ahora solo se admiten cuentas de Gmail.".to_string());
+    }
+
+    let access_token = google_auth::obtener_access_token(&app, &tokens, &cuenta).await?;
+    let mut sesion = conectar_y_autenticar(&cuenta.email, &access_token).await?;
+
+    let resultado = obtener_estados_carpetas(&mut sesion, &rutas).await;
+
+    // LOGOUT siempre al terminar.
+    let _ = sesion.logout().await;
+
+    Ok(resultado)
 }
 
 // Comando Tauri: descarga y analiza un correo concreto (solo lectura).

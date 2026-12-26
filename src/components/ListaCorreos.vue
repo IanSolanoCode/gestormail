@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { Correo } from "../types";
 
 // Estructura del componente:
-// - Recibe por props los correos de la bandeja, el uid seleccionado y los
+// - Recibe los correos de la página actual, el nombre de la carpeta, totales y
 //   estados de carga/error/cuenta.
-// - Emite "seleccionar" al hacer clic en una fila y "actualizar" al pulsar
-//   el botón Actualizar.
+// - Emite "seleccionar", "actualizar" y "cargarMas".
 
 const props = defineProps<{
+  nombreCarpeta: string;
   correos: Correo[];
+  total: number;
+  hayMas: boolean;
   correoSeleccionadoUid: number | null;
   cargando: boolean;
+  cargandoMas: boolean;
   error: string;
+  errorCargarMas: string;
   hayCuenta: boolean;
 }>();
 
@@ -20,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   seleccionar: [correo: Correo];
   actualizar: [];
+  cargarMas: [];
 }>();
 
 // Al hacer clic en una fila avisamos al padre con el correo elegido.
@@ -45,6 +50,14 @@ function restaurarScroll() {
 }
 
 defineExpose({ guardarScroll, restaurarScroll });
+
+// Rango visible en el encabezado, por ejemplo "1–50 de 123".
+const rangoVisible = computed(() => {
+  if (props.total <= 0 || props.correos.length === 0) {
+    return "";
+  }
+  return `1–${props.correos.length} de ${props.total}`;
+});
 
 // Formatea la fecha de forma corta y legible:
 // hoy -> hora; este año -> día y mes; antes -> fecha completa.
@@ -88,7 +101,10 @@ function formatearFecha(fecha: string): string {
 <template>
   <section ref="seccion" class="lista-correos">
     <div class="cabecera">
-      <h2>Bandeja de entrada</h2>
+      <div class="titulo">
+        <h2>{{ props.nombreCarpeta }}</h2>
+        <span v-if="rangoVisible" class="rango">{{ rangoVisible }}</span>
+      </div>
       <button
         type="button"
         class="btn-actualizar"
@@ -108,34 +124,45 @@ function formatearFecha(fecha: string): string {
       <p v-if="props.cargando" class="aviso">Cargando…</p>
       <p v-else-if="props.error" class="error">{{ props.error }}</p>
 
-      <ul v-if="props.correos.length" class="lista">
-        <!-- v-for crea una fila por cada correo recibido por props -->
-        <li
-          v-for="correo in props.correos"
-          :key="correo.uid"
-          class="correo"
-          :class="{
-            'no-leido': !correo.leido,
-            seleccionado: correo.uid === props.correoSeleccionadoUid,
-          }"
-          @click="seleccionar(correo)"
-        >
-          <!-- Fila a todo el ancho: remitente, asunto (con ellipsis) y fecha -->
-          <div class="remitente-celda">
-            <span v-if="correo.favorito" class="estrella" title="Favorito">★</span>
-            <span class="remitente">{{ correo.remitente }}</span>
-          </div>
-          <span class="asunto">{{ correo.asunto }}</span>
-          <span class="fecha">{{ formatearFecha(correo.fecha) }}</span>
-        </li>
-      </ul>
+      <template v-else-if="props.correos.length">
+        <ul class="lista">
+          <!-- v-for crea una fila por cada correo recibido por props -->
+          <li
+            v-for="correo in props.correos"
+            :key="correo.uid"
+            class="correo"
+            :class="{
+              'no-leido': !correo.leido,
+              seleccionado: correo.uid === props.correoSeleccionadoUid,
+            }"
+            @click="seleccionar(correo)"
+          >
+            <!-- Fila a todo el ancho: remitente, asunto (con ellipsis) y fecha -->
+            <div class="remitente-celda">
+              <span v-if="correo.favorito" class="estrella" title="Favorito">★</span>
+              <span class="remitente">{{ correo.remitente }}</span>
+            </div>
+            <span class="asunto">{{ correo.asunto }}</span>
+            <span class="fecha">{{ formatearFecha(correo.fecha) }}</span>
+          </li>
+        </ul>
 
-      <p
-        v-else-if="!props.cargando && !props.error"
-        class="aviso"
-      >
-        No hay correos en la bandeja de entrada.
-      </p>
+        <p v-if="props.errorCargarMas" class="error">{{ props.errorCargarMas }}</p>
+
+        <!-- Botón al final para pedir el siguiente bloque de 50 -->
+        <div v-if="props.hayMas" class="mas">
+          <button
+            type="button"
+            class="btn-cargar-mas"
+            :disabled="props.cargandoMas"
+            @click="emit('cargarMas')"
+          >
+            {{ props.cargandoMas ? "Cargando…" : "Cargar más" }}
+          </button>
+        </div>
+      </template>
+
+      <p v-else class="aviso">Esta carpeta está vacía</p>
     </template>
   </section>
 </template>
@@ -155,12 +182,30 @@ function formatearFecha(fecha: string): string {
   margin-bottom: 0.75rem;
 }
 
+.titulo {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
 h2 {
   margin: 0;
   font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.btn-actualizar {
+.rango {
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.btn-actualizar,
+.btn-cargar-mas {
   padding: 0.3rem 0.65rem;
   border: 1px solid #646cff;
   border-radius: 6px;
@@ -172,11 +217,13 @@ h2 {
   background-color: transparent;
 }
 
-.btn-actualizar:hover:not(:disabled) {
+.btn-actualizar:hover:not(:disabled),
+.btn-cargar-mas:hover:not(:disabled) {
   background-color: rgba(100, 108, 255, 0.12);
 }
 
-.btn-actualizar:disabled {
+.btn-actualizar:disabled,
+.btn-cargar-mas:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -245,6 +292,12 @@ h2 {
   opacity: 0.7;
   font-weight: 400;
   white-space: nowrap;
+}
+
+.mas {
+  display: flex;
+  justify-content: center;
+  padding: 1rem 0 0.5rem;
 }
 
 .aviso {

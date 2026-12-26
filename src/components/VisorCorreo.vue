@@ -14,6 +14,8 @@ import type { Correo, CorreoCompleto } from "../types";
 const props = defineProps<{
   correo: Correo | null;
   cuentaId: number | null;
+  // Ruta IMAP original de la carpeta activa (no siempre es INBOX).
+  rutaImap: string;
   // Ajuste global: si es true, la CSP permite https: desde el inicio.
   cargarImagenesRemotas: boolean;
 }>();
@@ -48,8 +50,9 @@ function limpiar() {
   observadorTamano = null;
 }
 
-// Pide el correo a Rust e ignora respuestas atrasadas comparando el uid.
-async function cargarCorreo(uid: number, cuentaId: number) {
+// Pide el correo a Rust usando la ruta de la carpeta activa e ignora
+// respuestas atrasadas comparando uid, cuenta y carpeta.
+async function cargarCorreo(uid: number, cuentaId: number, rutaImap: string) {
   completo.value = null;
   cargando.value = true;
   error.value = "";
@@ -60,36 +63,48 @@ async function cargarCorreo(uid: number, cuentaId: number) {
   try {
     const datos = await invoke<CorreoCompleto>("obtener_correo", {
       cuentaId,
-      rutaImap: "INBOX",
+      rutaImap,
       uid,
     });
 
-    // Si mientras tanto se seleccionó otro correo u otra cuenta, ignoramos.
-    if (props.correo?.uid !== uid || props.cuentaId !== cuentaId) {
+    // Si mientras tanto cambió el correo, la cuenta o la carpeta, ignoramos.
+    if (
+      props.correo?.uid !== uid ||
+      props.cuentaId !== cuentaId ||
+      props.rutaImap !== rutaImap
+    ) {
       return;
     }
     completo.value = datos;
   } catch (e) {
-    if (props.correo?.uid !== uid || props.cuentaId !== cuentaId) {
+    if (
+      props.correo?.uid !== uid ||
+      props.cuentaId !== cuentaId ||
+      props.rutaImap !== rutaImap
+    ) {
       return;
     }
     error.value = String(e);
   } finally {
-    if (props.correo?.uid === uid && props.cuentaId === cuentaId) {
+    if (
+      props.correo?.uid === uid &&
+      props.cuentaId === cuentaId &&
+      props.rutaImap === rutaImap
+    ) {
       cargando.value = false;
     }
   }
 }
 
-// Al cambiar la selección o la cuenta activa, cargamos o limpiamos.
+// Al cambiar la selección, la cuenta o la carpeta activa, cargamos o limpiamos.
 watch(
-  [() => props.correo?.uid ?? null, () => props.cuentaId],
-  ([uid, cuentaId]) => {
+  [() => props.correo?.uid ?? null, () => props.cuentaId, () => props.rutaImap],
+  ([uid, cuentaId, rutaImap]) => {
     if (uid === null || cuentaId === null) {
       limpiar();
       return;
     }
-    cargarCorreo(uid, cuentaId);
+    cargarCorreo(uid, cuentaId, rutaImap);
   },
   { immediate: true },
 );
