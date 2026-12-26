@@ -3,7 +3,10 @@ mod correo_imap;
 mod db;
 mod google_auth;
 
-use correo_imap::{estado_carpetas, listar_carpetas, listar_correos, obtener_correo};
+use correo_imap::{
+    estado_carpetas, listar_carpetas, listar_correos, marcar_favorito, marcar_leido,
+    obtener_correo,
+};
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
     crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, guardar_ajuste,
@@ -88,6 +91,8 @@ pub fn run() {
             estado_carpetas,
             listar_correos,
             obtener_correo,
+            marcar_leido,
+            marcar_favorito,
             obtener_ajuste,
             guardar_ajuste
         ])

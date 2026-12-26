@@ -16,7 +16,8 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 - **Conexión de una cuenta de Gmail** con OAuth 2.0 para aplicaciones de escritorio (PKCE, `state`, callback local en `127.0.0.1`); el refresh token se guarda en el almacén de credenciales del sistema y el access token solo vive en memoria.
 - **Listado de carpetas reales de Gmail por IMAP con XOAUTH2** (prueba inicial en la vista de cuentas).
 - **Carpetas reales de Gmail en la barra lateral** con contadores de no leídos, y **bandeja paginada** de 50 en 50 con las cabeceras de los correos de la carpeta activa (remitente, asunto, fecha, leído, favorito), en modo solo lectura, más **visor de contenido** con HTML saneado en un iframe aislado y adjuntos listados sin descarga.
-- **Ajustes de privacidad**: las imágenes remotas se cargan por defecto; se pueden desactivar en Ajustes para bloquearlas y mostrarlas correo por correo (los píxeles de rastreo pueden delatar la apertura de un correo).
+- **Marcar leído y favorito** reflejado en Gmail (estrella en la lista, botones en el visor y ajuste para marcar como leído al abrir).
+- **Ajustes**: las imágenes remotas se cargan por defecto y se pueden desactivar para bloquearlas y mostrarlas correo por correo (los píxeles de rastreo pueden delatar la apertura); también se puede desactivar el marcado automático como leído al abrir.
 - Documentación interna del proyecto en [`AGENTS.md`](AGENTS.md) y [`docs/PROGRESO.md`](docs/PROGRESO.md).
 
 ## Funciones planeadas

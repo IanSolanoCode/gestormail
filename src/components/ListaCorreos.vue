@@ -25,6 +25,7 @@ const emit = defineEmits<{
   seleccionar: [correo: Correo];
   actualizar: [];
   cargarMas: [];
+  alternarFavorito: [correo: Correo];
 }>();
 
 // Al hacer clic en una fila avisamos al padre con el correo elegido.
@@ -139,7 +140,21 @@ function formatearFecha(fecha: string): string {
           >
             <!-- Fila a todo el ancho: remitente, asunto (con ellipsis) y fecha -->
             <div class="remitente-celda">
-              <span v-if="correo.favorito" class="estrella" title="Favorito">★</span>
+              <!-- Estrella clicable: alterna favorito sin abrir el visor -->
+              <button
+                type="button"
+                class="estrella-btn"
+                :class="{ llena: correo.favorito }"
+                :aria-label="
+                  correo.favorito ? 'Quitar de destacados' : 'Añadir a destacados'
+                "
+                :title="
+                  correo.favorito ? 'Quitar de destacados' : 'Añadir a destacados'
+                "
+                @click.stop="emit('alternarFavorito', correo)"
+              >
+                {{ correo.favorito ? "★" : "☆" }}
+              </button>
               <span class="remitente">{{ correo.remitente }}</span>
             </div>
             <span class="asunto">{{ correo.asunto }}</span>
@@ -273,10 +288,29 @@ h2 {
   white-space: nowrap;
 }
 
-.estrella {
-  color: #e0a800;
-  font-size: 0.85rem;
+/* Estrella: llena y siempre visible si es favorito; vacía solo al pasar el cursor */
+.estrella-btn {
   flex-shrink: 0;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  color: #b0b0b0;
+  background-color: transparent;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.estrella-btn.llena {
+  color: #e0a800;
+  opacity: 1;
+}
+
+.correo:hover .estrella-btn,
+.estrella-btn:focus-visible {
+  opacity: 1;
 }
 
 .asunto {

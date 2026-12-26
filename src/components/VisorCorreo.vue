@@ -18,17 +18,23 @@ const props = defineProps<{
   rutaImap: string;
   // Ajuste global: si es true, la CSP permite https: desde el inicio.
   cargarImagenesRemotas: boolean;
+  // Ajuste global: marcar como leído al cargar bien el contenido.
+  marcarLeidoAlAbrir: boolean;
 }>();
 
-// Emit para que App.vue vuelva de modo "leyendo" a "lista".
+// Emits hacia App.vue: volver a la lista, acciones optimistas y aviso de leído.
 const emit = defineEmits<{
   volver: [];
+  alternarFavorito: [];
+  marcarNoLeido: [];
+  correoLeido: [info: { cuentaId: number; rutaImap: string; uid: number }];
 }>();
 
 const completo = ref<CorreoCompleto | null>(null);
 const cargando = ref(false);
 const error = ref("");
 const errorEnlace = ref("");
+const errorLeido = ref("");
 
 // Si el usuario permite imágenes remotas SOLO para este correo (no se recuerda).
 const permitirImagenesRemotas = ref(false);
@@ -44,6 +50,7 @@ function limpiar() {
   cargando.value = false;
   error.value = "";
   errorEnlace.value = "";
+  errorLeido.value = "";
   permitirImagenesRemotas.value = false;
   altoIframe.value = 120;
   observadorTamano?.disconnect();
@@ -57,6 +64,7 @@ async function cargarCorreo(uid: number, cuentaId: number, rutaImap: string) {
   cargando.value = true;
   error.value = "";
   errorEnlace.value = "";
+  errorLeido.value = "";
   permitirImagenesRemotas.value = false;
   altoIframe.value = 120;
 
@@ -76,6 +84,19 @@ async function cargarCorreo(uid: number, cuentaId: number, rutaImap: string) {
       return;
     }
     completo.value = datos;
+
+    // Solo si el contenido cargó bien, el ajuste está activo, el correo no
+    // estaba leído y sigue siendo el seleccionado, lo marcamos como leído.
+    if (
+      props.marcarLeidoAlAbrir &&
+      props.correo &&
+      !props.correo.leido &&
+      props.correo.uid === uid &&
+      props.cuentaId === cuentaId &&
+      props.rutaImap === rutaImap
+    ) {
+      void marcarLeidoAutomatico(uid, cuentaId, rutaImap);
+    }
   } catch (e) {
     if (
       props.correo?.uid !== uid ||
@@ -92,6 +113,28 @@ async function cargarCorreo(uid: number, cuentaId: number, rutaImap: string) {
       props.rutaImap === rutaImap
     ) {
       cargando.value = false;
+    }
+  }
+}
+
+// Marca el correo como leído en Gmail tras cargar el contenido y avisa al
+// padre para actualizar la lista y los contadores. No hace nada si falla la
+// carga (se llama solo tras éxito) y muestra un error discreto si Gmail rechaza.
+async function marcarLeidoAutomatico(
+  uid: number,
+  cuentaId: number,
+  rutaImap: string,
+) {
+  try {
+    await invoke("marcar_leido", { cuentaId, rutaImap, uid, leido: true });
+    emit("correoLeido", { cuentaId, rutaImap, uid });
+  } catch (e) {
+    if (
+      props.correo?.uid === uid &&
+      props.cuentaId === cuentaId &&
+      props.rutaImap === rutaImap
+    ) {
+      errorLeido.value = String(e);
     }
   }
 }
@@ -323,7 +366,35 @@ function formatearTamano(bytes: number): string {
           ←
         </button>
         <span class="asunto-barra">{{ correo.asunto }}</span>
+
+        <!-- Acciones del correo abierto -->
+        <div class="barra-acciones">
+          <button
+            type="button"
+            class="btn-estrella"
+            :class="{ llena: correo.favorito }"
+            :aria-label="
+              correo.favorito ? 'Quitar de destacados' : 'Añadir a destacados'
+            "
+            :title="
+              correo.favorito ? 'Quitar de destacados' : 'Añadir a destacados'
+            "
+            @click="emit('alternarFavorito')"
+          >
+            {{ correo.favorito ? "★" : "☆" }}
+          </button>
+          <button
+            type="button"
+            class="btn-no-leido"
+            aria-label="Marcar como no leído"
+            @click="emit('marcarNoLeido')"
+          >
+            Marcar como no leído
+          </button>
+        </div>
       </div>
+
+      <p v-if="errorLeido" class="error">{{ errorLeido }}</p>
 
     <article class="contenido">
       <header class="cabecera">
@@ -433,10 +504,53 @@ function formatearTamano(bytes: number): string {
 }
 
 .asunto-barra {
+  flex: 1;
   min-width: 0;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.barra-acciones {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.btn-estrella {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  color: #b0b0b0;
+  background-color: transparent;
+}
+
+.btn-estrella.llena {
+  color: #e0a800;
+}
+
+.btn-estrella:hover,
+.btn-no-leido:hover {
+  background-color: rgba(100, 108, 255, 0.12);
+}
+
+.btn-no-leido {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: inherit;
+  background-color: transparent;
   white-space: nowrap;
 }
 

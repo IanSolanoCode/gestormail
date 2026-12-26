@@ -226,19 +226,19 @@ pub fn guardar_cuenta_gmail(estado: &EstadoDb, email: &str) -> Result<Cuenta, St
 // Se valida en Rust para que el frontend no pueda leer/escribir claves arbitrarias.
 fn validar_clave_ajuste(clave: &str) -> Result<(), String> {
     match clave {
-        "cargar_imagenes_remotas" => Ok(()),
+        "cargar_imagenes_remotas" | "marcar_leido_al_abrir" => Ok(()),
         otra => Err(format!(
-            "Ajuste desconocido: '{otra}'. Las claves permitidas son: cargar_imagenes_remotas."
+            "Ajuste desconocido: '{otra}'. Las claves permitidas son: cargar_imagenes_remotas, marcar_leido_al_abrir."
         )),
     }
 }
 
 fn validar_valor_ajuste(clave: &str, valor: &str) -> Result<(), String> {
     match (clave, valor) {
-        ("cargar_imagenes_remotas", "true" | "false") => Ok(()),
-        ("cargar_imagenes_remotas", _) => {
-            Err("Valor no válido para 'cargar_imagenes_remotas': usa 'true' o 'false'.".to_string())
-        }
+        ("cargar_imagenes_remotas" | "marcar_leido_al_abrir", "true" | "false") => Ok(()),
+        ("cargar_imagenes_remotas" | "marcar_leido_al_abrir", _) => Err(format!(
+            "Valor no válido para '{clave}': usa 'true' o 'false'."
+        )),
         _ => Err(format!("Ajuste desconocido: '{clave}'.")),
     }
 }

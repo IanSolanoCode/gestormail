@@ -60,8 +60,13 @@ const listaRef = ref<{
   restaurarScroll: () => void;
 } | null>(null);
 
-// Ajuste de privacidad: cargar imágenes remotas (por defecto true si no existe).
+// Ajustes de privacidad/comportamiento (por defecto true si no existen).
 const cargarImagenesRemotas = ref(true);
+const marcarLeidoAlAbrir = ref(true);
+
+// Aviso discreto para errores de acciones optimistas.
+const avisoError = ref("");
+let temporizadorAviso: number | undefined;
 
 // Vista principal activa: "correos" u otra vista de la app.
 const vistaActual = ref<Vista>("correos");
@@ -79,25 +84,233 @@ const nombreCarpetaActiva = computed(() => {
     : carpetaActiva.value;
 });
 
-// Carga el ajuste desde SQLite al montar; si no existe, queda true.
-async function cargarAjusteImagenesRemotas() {
+// Lee un ajuste booleano de SQLite; si no existe o falla usa el valor por defecto.
+async function cargarAjusteBooleano(clave: string, porDefecto: boolean): Promise<boolean> {
   try {
-    const valor = await invoke<string | null>("obtener_ajuste", {
-      clave: "cargar_imagenes_remotas",
-    });
-    if (valor === "true" || valor === "false") {
-      cargarImagenesRemotas.value = valor === "true";
-    } else {
-      cargarImagenesRemotas.value = true;
-    }
+    const valor = await invoke<string | null>("obtener_ajuste", { clave });
+    if (valor === "true") return true;
+    if (valor === "false") return false;
+    return porDefecto;
   } catch (e) {
-    console.error("No se pudo cargar el ajuste de imágenes remotas:", e);
+    console.error(`No se pudo cargar el ajuste ${clave}:`, e);
+    return porDefecto;
   }
 }
 
-// Emits: VistaAjustes avisa cuando guardó un nuevo valor del interruptor.
+// Carga ambos ajustes al montar.
+async function cargarAjustes() {
+  const [imagenes, marcarAlAbrir] = await Promise.all([
+    cargarAjusteBooleano("cargar_imagenes_remotas", true),
+    cargarAjusteBooleano("marcar_leido_al_abrir", true),
+  ]);
+  cargarImagenesRemotas.value = imagenes;
+  marcarLeidoAlAbrir.value = marcarAlAbrir;
+}
+
+// Emits: VistaAjustes avisa cuando guardó un nuevo valor de cada interruptor.
 function actualizarAjusteImagenes(valor: boolean) {
   cargarImagenesRemotas.value = valor;
+}
+
+function actualizarAjusteMarcarLeido(valor: boolean) {
+  marcarLeidoAlAbrir.value = valor;
+}
+
+// Muestra un aviso de error discreto durante unos segundos.
+function mostrarAvisoError(mensaje: string) {
+  avisoError.value = mensaje;
+  if (temporizadorAviso !== undefined) {
+    window.clearTimeout(temporizadorAviso);
+  }
+  temporizadorAviso = window.setTimeout(() => {
+    avisoError.value = "";
+  }, 5000);
+}
+
+// --- Interfaz optimista para \Seen y \Flagged ---
+
+function aplicarCambioEnCorreo(
+  cuentaId: number,
+  rutaImap: string,
+  uid: number,
+  cambios: Partial<Pick<Correo, "leido" | "favorito">>,
+) {
+  if (cuentaActiva.value?.id !== cuentaId || carpetaActiva.value !== rutaImap) {
+    return;
+  }
+  correos.value = correos.value.map((correo) =>
+    correo.uid === uid ? { ...correo, ...cambios } : correo,
+  );
+  if (correoSeleccionado.value?.uid === uid) {
+    correoSeleccionado.value = { ...correoSeleccionado.value, ...cambios };
+  }
+}
+
+// Revierte solo el campo intentado si sigue con el valor optimista, y siempre
+// identificando el correo por cuenta + carpeta + uid.
+function revertirCampoEnCorreo(
+  cuentaId: number,
+  rutaImap: string,
+  uid: number,
+  campo: "leido" | "favorito",
+  valorIntentado: boolean,
+  valorAnterior: boolean,
+) {
+  if (cuentaActiva.value?.id !== cuentaId || carpetaActiva.value !== rutaImap) {
+    return;
+  }
+  const revertir = (correo: Correo): Correo =>
+    correo.uid === uid && correo[campo] === valorIntentado
+      ? { ...correo, [campo]: valorAnterior }
+      : correo;
+  correos.value = correos.value.map(revertir);
+  if (
+    correoSeleccionado.value?.uid === uid &&
+    correoSeleccionado.value[campo] === valorIntentado
+  ) {
+    correoSeleccionado.value = {
+      ...correoSeleccionado.value,
+      [campo]: valorAnterior,
+    };
+  }
+}
+
+// Ajusta el contador de no leídos de una carpeta (delta -1 o +1), sin bajar de 0.
+function ajustarNoLeidos(cuentaId: number, rutaImap: string, delta: number) {
+  if (cuentaActiva.value?.id !== cuentaId) {
+    return;
+  }
+  const actual = estadosCarpetas.value[rutaImap];
+  if (!actual) {
+    return;
+  }
+  estadosCarpetas.value = {
+    ...estadosCarpetas.value,
+    [rutaImap]: {
+      ...actual,
+      noLeidos: Math.max(0, actual.noLeidos + delta),
+    },
+  };
+}
+
+// Cambia leído/no leído con interfaz optimista y revierte si Rust falla.
+async function cambiarLeidoCorreo(
+  cuentaId: number,
+  rutaImap: string,
+  uid: number,
+  nuevoLeido: boolean,
+  correoReferencia: Correo,
+) {
+  const anterior = correoReferencia.leido;
+  if (anterior === nuevoLeido) {
+    return;
+  }
+
+  aplicarCambioEnCorreo(cuentaId, rutaImap, uid, { leido: nuevoLeido });
+  ajustarNoLeidos(cuentaId, rutaImap, nuevoLeido ? -1 : 1);
+
+  try {
+    await invoke("marcar_leido", {
+      cuentaId,
+      rutaImap,
+      uid,
+      leido: nuevoLeido,
+    });
+  } catch (e) {
+    revertirCampoEnCorreo(
+      cuentaId,
+      rutaImap,
+      uid,
+      "leido",
+      nuevoLeido,
+      anterior,
+    );
+    ajustarNoLeidos(cuentaId, rutaImap, nuevoLeido ? 1 : -1);
+    mostrarAvisoError(`No se pudo actualizar el correo: ${String(e)}`);
+  }
+}
+
+// Alterna favorito con interfaz optimista; tras éxito refresca contadores.
+async function alternarFavoritoCorreo(correo: Correo) {
+  const cuentaId = cuentaActiva.value?.id;
+  if (cuentaId === undefined) {
+    return;
+  }
+  const rutaImap = carpetaActiva.value;
+  const uid = correo.uid;
+  const anterior = correo.favorito;
+  const nuevo = !anterior;
+
+  aplicarCambioEnCorreo(cuentaId, rutaImap, uid, { favorito: nuevo });
+
+  try {
+    await invoke("marcar_favorito", {
+      cuentaId,
+      rutaImap,
+      uid,
+      favorito: nuevo,
+    });
+    // Refresca en segundo plano los contadores (incluye Destacados).
+    void cargarEstadosCarpetas();
+  } catch (e) {
+    revertirCampoEnCorreo(
+      cuentaId,
+      rutaImap,
+      uid,
+      "favorito",
+      nuevo,
+      anterior,
+    );
+    mostrarAvisoError(`No se pudo actualizar el correo: ${String(e)}`);
+  }
+}
+
+// Emits: VisorCorreo alterna favorito del correo abierto.
+function alternarFavoritoSeleccionado() {
+  if (correoSeleccionado.value) {
+    void alternarFavoritoCorreo(correoSeleccionado.value);
+  }
+}
+
+// Emits: VisorCorreo pide marcar como no leído y volver a la lista.
+function marcarSeleccionadoComoNoLeido() {
+  const correo = correoSeleccionado.value;
+  const cuentaId = cuentaActiva.value?.id;
+  if (!correo || cuentaId === undefined) {
+    return;
+  }
+  void cambiarLeidoCorreo(
+    cuentaId,
+    carpetaActiva.value,
+    correo.uid,
+    false,
+    correo,
+  );
+  volverALista();
+}
+
+// Emits: VisorCorreo avisa de que ya marcó el correo como leído en Gmail.
+function correoMarcadoLeido(info: {
+  cuentaId: number;
+  rutaImap: string;
+  uid: number;
+}) {
+  const { cuentaId, rutaImap, uid } = info;
+  const mismaCarpeta =
+    cuentaActiva.value?.id === cuentaId && carpetaActiva.value === rutaImap;
+
+  if (mismaCarpeta) {
+    const actual = correos.value.find((correo) => correo.uid === uid);
+    if (actual && !actual.leido) {
+      aplicarCambioEnCorreo(cuentaId, rutaImap, uid, { leido: true });
+      ajustarNoLeidos(cuentaId, rutaImap, -1);
+    } else if (!actual) {
+      ajustarNoLeidos(cuentaId, rutaImap, -1);
+    }
+  } else {
+    // El usuario pudo cambiar de carpeta mientras se marcaba: solo contador.
+    ajustarNoLeidos(cuentaId, rutaImap, -1);
+  }
 }
 
 // Carga las cuentas conectadas desde Rust (listar_cuentas).
@@ -382,12 +595,15 @@ function manejarTeclaGlobal(evento: KeyboardEvent) {
 // onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
   cargarCuentas();
-  cargarAjusteImagenesRemotas();
+  cargarAjustes();
   window.addEventListener("keydown", manejarTeclaGlobal);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", manejarTeclaGlobal);
+  if (temporizadorAviso !== undefined) {
+    window.clearTimeout(temporizadorAviso);
+  }
 });
 
 // Emits: SidebarCuentas avisa con "cambiarVista" al pulsar una carpeta u opción.
@@ -431,6 +647,7 @@ function cambiarVista(vista: Vista) {
         @seleccionar="seleccionarCorreo"
         @actualizar="actualizarBandeja"
         @cargar-mas="cargarMasCorreos"
+        @alternar-favorito="alternarFavoritoCorreo"
       />
 
       <!-- Modo "leyendo": el visor ocupa todo el ancho disponible -->
@@ -440,7 +657,11 @@ function cambiarVista(vista: Vista) {
         :cuenta-id="cuentaActiva?.id ?? null"
         :ruta-imap="carpetaActiva"
         :cargar-imagenes-remotas="cargarImagenesRemotas"
+        :marcar-leido-al-abrir="marcarLeidoAlAbrir"
         @volver="volverALista"
+        @alternar-favorito="alternarFavoritoSeleccionado"
+        @marcar-no-leido="marcarSeleccionadoComoNoLeido"
+        @correo-leido="correoMarcadoLeido"
       />
     </template>
 
@@ -464,11 +685,18 @@ function cambiarVista(vista: Vista) {
     <VistaAjustes
       v-else-if="vistaActual === 'ajustes'"
       :cargar-imagenes-remotas="cargarImagenesRemotas"
+      :marcar-leido-al-abrir="marcarLeidoAlAbrir"
       @actualizar="actualizarAjusteImagenes"
+      @actualizar-marcar-leido="actualizarAjusteMarcarLeido"
     />
 
     <!-- Vista de redactar: recibe las cuentas reales por props -->
     <VistaRedactar v-else :cuentas="cuentas" />
+
+    <!-- Aviso discreto de error para acciones optimistas revertidas -->
+    <p v-if="avisoError" class="aviso-error" role="status">
+      {{ avisoError }}
+    </p>
   </main>
 </template>
 
@@ -478,6 +706,22 @@ function cambiarVista(vista: Vista) {
   grid-template-columns: 220px 1fr;
   height: 100vh;
   text-align: left;
+}
+
+.aviso-error {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 20;
+  max-width: 420px;
+  margin: 0;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid #d33a3a;
+  border-radius: 6px;
+  color: #ffffff;
+  background-color: #b3261e;
+  font-size: 0.85rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 </style>
 

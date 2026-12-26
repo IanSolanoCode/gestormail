@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Todo es solo lectura (`EXAMINE` + `BODY.PEEK` + `STATUS`), no se marca como leído, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -38,10 +38,18 @@ src/
                           v-show mientras se lee y App guarda/restaura su scrollTop; los correos ya cargados
                           con "Cargar más" se conservan al volver. Las respuestas atrasadas de listar_correos
                           se ignoran comparando secuencia, cuenta y carpeta. "Actualizar" recarga desde 0 y
-                          refresca contadores. También guarda cargarImagenesRemotas (por defecto true; se
-                          carga al montar con obtener_ajuste("cargar_imagenes_remotas")) y lo pasa por props a
-                          VisorCorreo y VistaAjustes; VistaAjustes avisa con @actualizar. Pasa carpetas,
-                          contadores, carpetaActiva y errorCarpetas a SidebarCuentas, y rutaImap a VisorCorreo.
+                          refresca contadores. También guarda cargarImagenesRemotas y marcarLeidoAlAbrir
+                          (ambos por defecto true; se cargan al montar con obtener_ajuste) y los pasa por props
+                          a VisorCorreo y VistaAjustes; VistaAjustes avisa con @actualizar y
+                          @actualizar-marcar-leido. Pasa carpetas, contadores, carpetaActiva y errorCarpetas a
+                          SidebarCuentas, y rutaImap a VisorCorreo.
+                          Interfaz optimista: al marcar leído/no leído o favorito actualiza de inmediato
+                          correos y correoSeleccionado (identificados por cuenta + carpeta + uid) y el
+                          contador de no leídos (+1/-1); si Rust falla revierte solo el campo intentado y
+                          muestra un aviso discreto (avisoError, fijo abajo a la derecha). Tras cambiar
+                          favorito refresca contadores con estado_carpetas en segundo plano (incluye
+                          Destacados). Maneja @alternar-favorito (lista y visor), @marcar-no-leido y
+                          @correo-leido (marcado automático ya hecho por el visor).
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
@@ -75,13 +83,20 @@ src/
                           corta a la derecha; negrita si no leído. Al final botón "Cargar más" (o "Cargando…"
                           deshabilitado) solo si hayMas; mensaje "Esta carpeta está vacía"; errores de carga y
                           de cargar más. Expone guardarScroll/restaurarScroll.
+                          Cada fila tiene una estrella clicable (★ llena si es favorito; ☆ vacía visible al
+                          pasar el cursor si no lo es) que alterna favorito sin abrir el visor (@click.stop).
                           Props: nombreCarpeta, correos, total, hayMas, correoSeleccionadoUid, cargando,
                           cargandoMas, error, errorCargarMas, hayCuenta.
-                          Emits: seleccionar, actualizar, cargarMas.
+                          Emits: seleccionar, actualizar, cargarMas, alternarFavorito(correo).
     VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo, cuentaId, rutaImap
-                          (carpeta activa, no fija "INBOX") y cargarImagenesRemotas; emite "volver". Arriba:
-                          barra con flecha "←" (aria-label
-                          "Volver a la bandeja") y asunto. Debajo: cabecera (De, Para, Cc, fecha larga,
+                          (carpeta activa, no fija "INBOX"), cargarImagenesRemotas y marcarLeidoAlAbrir; emite
+                          volver, alternarFavorito, marcarNoLeido y correoLeido({cuentaId, rutaImap, uid}).
+                          Arriba: barra con flecha "←" (aria-label "Volver a la bandeja"), asunto, botón
+                          estrella (alternar favorito, aria-label Añadir/Quitar de destacados) y botón
+                          "Marcar como no leído". Cuando obtener_correo carga bien, el ajuste
+                          marcarLeidoAlAbrir está activo, el correo no estaba leído y sigue siendo el
+                          seleccionado (mismo uid, cuenta y carpeta), llama a marcar_leido(true) y emite
+                          correoLeido; si la carga falla no marca nada. Debajo: cabecera (De, Para, Cc, fecha larga,
                           asunto), cuerpo: HTML saneado con DOMPurify dentro de <iframe
                           sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none'; img-src data:
                           [https: si el ajuste está activo o se permitió para este correo]; style-src
@@ -92,9 +107,11 @@ src/
                           dentro del iframe también emite "volver". Llama a obtener_correo con la ruta
                           recibida (no fija "INBOX") e ignora respuestas atrasadas comparando uid, cuenta y
                           carpeta. Lista adjuntos (nombre y tamaño) con "Descarga disponible próximamente".
-    VistaAjustes.vue      Panel "Privacidad" con interruptor "Cargar imágenes remotas en los correos" y
-                          texto de ayuda; al cambiarlo guarda con guardar_ajuste y emite @actualizar, con
-                          errores en pantalla. Props: cargarImagenesRemotas. Emit: actualizar.
+    VistaAjustes.vue      Panel "Privacidad" con dos interruptores: "Cargar imágenes remotas en los
+                          correos" y "Marcar como leído al abrir un correo". Al cambiarlos guarda con
+                          guardar_ajuste y emite actualizar / actualizarMarcarLeido; errores en pantalla.
+                          Props: cargarImagenesRemotas, marcarLeidoAlAbrir.
+                          Emits: actualizar, actualizarMarcarLeido.
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
@@ -121,7 +138,7 @@ src-tauri/
                           (camelCase), Plantilla y Cuenta (camelCase), y los comandos de contactos, grupos,
                           plantillas, cuentas (listar_cuentas, eliminar_cuenta) y ajustes (obtener_ajuste,
                           guardar_ajuste). Las claves de ajuste se validan en Rust contra una lista fija:
-                          solo "cargar_imagenes_remotas" con valores "true" o "false".
+                          "cargar_imagenes_remotas" y "marcar_leido_al_abrir", ambas con "true" o "false".
   src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
                           callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
                           tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
@@ -155,6 +172,13 @@ src-tauri/
                             mail-parser. Solo toma partes reales Text/Html; si no hay ninguna devuelve
                             textoPlano "(Este correo no tiene contenido de texto.)". adjuntos = Vec<AdjuntoInfo>
                             (nombre, tipo, tamano) sin contenido. LOGOUT siempre.
+                          - marcar_leido(cuenta_id, ruta_imap, uid, leido) y marcar_favorito(cuenta_id, ruta_imap,
+                            uid, favorito) -> Result<(), String>. Son los únicos comandos que abren la
+                            carpeta con SELECT (lectura/escritura) y hacen UID STORE con +FLAGS.SILENT o
+                            -FLAGS.SILENT sobre \Seen o \Flagged; comprueban la respuesta consumiendo el flujo
+                            (error si el servidor responde NO) y hacen LOGOUT siempre. Si Gmail rechaza el
+                            cambio devuelven "Gmail no permitió el cambio.". No existe ningún comando para
+                            borrar, mover, copiar, hacer EXPUNGE ni aceptar banderas arbitrarias.
                           - Los errores nunca incluyen remitentes, asuntos, contenido, adjuntos ni tokens; el
                             contenido de los correos es privado y no debe imprimirse ni registrarse en logs.
   icons/, build.rs        Iconos y script de build de Tauri.
@@ -162,12 +186,15 @@ src-tauri/
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `obtener_ajuste`, `guardar_ajuste`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `obtener_ajuste`, `guardar_ajuste`.
 
 `listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
+- **Lista blanca de banderas (`BanderaPermitida`)**: solo `\Seen` (`marcar_leido`) y `\Flagged` (`marcar_favorito`); los comandos reciben un `bool`, nunca una bandera desde el frontend. No hay comandos de borrar, mover, copiar ni `EXPUNGE`.
+- **`SELECT` vs `EXAMINE`**: la lectura (`listar_correos`, `obtener_correo`, `listar_carpetas`, `estado_carpetas`) sigue con `EXAMINE`/`STATUS` y `BODY.PEEK`; solo `marcar_leido` y `marcar_favorito` abren con `SELECT` para hacer `UID STORE +FLAGS.SILENT`/`-FLAGS.SILENT`. Si Gmail rechaza, error `"Gmail no permitió el cambio."`.
+- **Interfaz optimista**: App actualiza al instante `correos`/`correoSeleccionado` y el contador de no leídos; si falla, revierte solo el campo intentado identificando cuenta + carpeta + uid (el contador por su ruta si la cuenta no cambió) y muestra un aviso discreto. Tras favorito refresca contadores con `estado_carpetas` en segundo plano (incluye Destacados).
 - **Nunca usar `v-html`** con contenido de correos. El HTML del correo siempre pasa por DOMPurify y se muestra en `<iframe sandbox="allow-same-origin">` (sin `allow-scripts`) con `srcdoc` que incluye CSP `default-src 'none'; img-src data:[ https:]; style-src 'unsafe-inline'`.
 - **Imágenes remotas**: el ajuste `cargar_imagenes_remotas` vale `true` por defecto (si no existe en SQLite), de modo que la CSP permite `img-src data: https:` desde el inicio (nunca `http:`), sin aviso ni botón. Si el usuario lo desactiva, la CSP queda en `img-src data:` y, si el HTML tiene imágenes remotas, se muestra el aviso y el botón "Mostrar imágenes de este correo" (solo para ese correo). Riesgo asumido: con el ajuste activo se cargan píxeles de rastreo; por eso existe el interruptor en Ajustes > Privacidad.
 - Los enlaces del iframe se interceptan en el padre y solo se abren con el plugin opener si son `http`, `https` o `mailto`.
@@ -189,7 +216,7 @@ Detalles de la base de datos:
 
 - Ruta: `app_data_dir()/gestormail.db`. En Windows: `C:\Users\<usuario>\AppData\Roaming\com.ian.gestormail\gestormail.db`. Está **fuera del repositorio**.
 - Al abrir se ejecuta `PRAGMA foreign_keys = ON;`.
-- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo), `cuentas` (id, email UNIQUE, proveedor) y `ajustes` (clave TEXT PRIMARY KEY, valor TEXT NOT NULL). Los tokens de las cuentas no se guardan en SQLite. Las claves de `ajustes` solo pueden ser las de la lista fija de `db.rs` (`cargar_imagenes_remotas` = `"true"`/`"false"`).
+- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo), `cuentas` (id, email UNIQUE, proveedor) y `ajustes` (clave TEXT PRIMARY KEY, valor TEXT NOT NULL). Los tokens de las cuentas no se guardan en SQLite. Las claves de `ajustes` solo pueden ser las de la lista fija de `db.rs` (`cargar_imagenes_remotas` y `marcar_leido_al_abrir`, ambas `"true"`/`"false"`).
 - La conexión se comparte como estado de Tauri: `app.manage(EstadoDb(Mutex::new(conexion)))` y los comandos la reciben con `State<'_, EstadoDb>`.
 
 ## Comandos útiles
