@@ -14,6 +14,8 @@ import type { Correo, CorreoCompleto } from "../types";
 const props = defineProps<{
   correo: Correo | null;
   cuentaId: number | null;
+  // Ajuste global: si es true, la CSP permite https: desde el inicio.
+  cargarImagenesRemotas: boolean;
 }>();
 
 // Emit para que App.vue vuelva de modo "leyendo" a "lista".
@@ -145,8 +147,13 @@ const hayImagenesRemotas = computed(() => {
   return imagenes.some((img) => esUrlRemota(img.getAttribute("src") ?? ""));
 });
 
+// Solo se avisa/bloquea cuando el ajuste global está desactivado y el usuario
+// no ha pulsado "Mostrar imágenes de este correo".
 const imagenesRemotasBloqueadas = computed(
-  () => hayImagenesRemotas.value && !permitirImagenesRemotas.value,
+  () =>
+    !props.cargarImagenesRemotas &&
+    hayImagenesRemotas.value &&
+    !permitirImagenesRemotas.value,
 );
 
 // Permite imágenes https solo para este correo mientras el visor siga abierto.
@@ -154,10 +161,10 @@ function mostrarImagenesRemotas() {
   permitirImagenesRemotas.value = true;
 }
 
-// CSP dentro del iframe: bloquea todo lo remoto salvo, si se permite, https
-// para imágenes. Los estilos inline se permiten para que el correo se vea bien.
+// CSP dentro del iframe: default-src 'none' siempre; si el ajuste global está
+// activo o se permitió para este correo, img-src admite data: y https: (nunca http).
 const csp = computed(() =>
-  permitirImagenesRemotas.value
+  props.cargarImagenesRemotas || permitirImagenesRemotas.value
     ? "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'"
     : "default-src 'none'; img-src data:; style-src 'unsafe-inline'",
 );

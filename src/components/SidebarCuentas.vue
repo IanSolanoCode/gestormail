@@ -97,6 +97,20 @@ function seleccionarOpcion(vista?: Vista) {
         </li>
       </ul>
     </section>
+
+    <!-- Sección propia al final de la barra lateral para los ajustes -->
+    <section>
+      <h2>Ajustes</h2>
+      <ul class="carpetas">
+        <li
+          class="carpeta"
+          :class="{ activa: props.vistaActual === 'ajustes' }"
+          @click="seleccionarOpcion('ajustes')"
+        >
+          Ajustes
+        </li>
+      </ul>
+    </section>
   </aside>
 </template>
 

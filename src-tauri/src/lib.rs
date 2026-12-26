@@ -6,8 +6,9 @@ mod google_auth;
 use correo_imap::{listar_carpetas, listar_correos, obtener_correo};
 use db::{
     actualizar_plantilla, agregar_contacto, agregar_contacto_a_grupo, contactos_de_grupo,
-    crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, listar_contactos,
-    listar_cuentas, listar_grupos, listar_plantillas, quitar_contacto_de_grupo,
+    crear_grupo, crear_plantilla, eliminar_cuenta, eliminar_plantilla, guardar_ajuste,
+    listar_contactos, listar_cuentas, listar_grupos, listar_plantillas, obtener_ajuste,
+    quitar_contacto_de_grupo,
 };
 use google_auth::conectar_cuenta_gmail;
 use serde::Serialize;
@@ -85,7 +86,9 @@ pub fn run() {
             eliminar_cuenta,
             listar_carpetas,
             listar_correos,
-            obtener_correo
+            obtener_correo,
+            obtener_ajuste,
+            guardar_ajuste
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

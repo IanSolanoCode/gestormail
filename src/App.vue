@@ -10,6 +10,7 @@ import VistaGrupos from "./components/VistaGrupos.vue";
 import VistaPlantillas from "./components/VistaPlantillas.vue";
 import VistaRedactar from "./components/VistaRedactar.vue";
 import VistaCuentas from "./components/VistaCuentas.vue";
+import VistaAjustes from "./components/VistaAjustes.vue";
 
 // Cuentas reales conectadas, cargadas desde SQLite con listar_cuentas.
 // App.vue es la única fuente de verdad y las pasa por props a las vistas.
@@ -35,8 +36,32 @@ const listaRef = ref<{
   restaurarScroll: () => void;
 } | null>(null);
 
+// Ajuste de privacidad: cargar imágenes remotas (por defecto true si no existe).
+const cargarImagenesRemotas = ref(true);
+
 // Vista principal activa: "correos" u otra vista de la app.
 const vistaActual = ref<Vista>("correos");
+
+// Carga el ajuste desde SQLite al montar; si no existe, queda true.
+async function cargarAjusteImagenesRemotas() {
+  try {
+    const valor = await invoke<string | null>("obtener_ajuste", {
+      clave: "cargar_imagenes_remotas",
+    });
+    if (valor === "true" || valor === "false") {
+      cargarImagenesRemotas.value = valor === "true";
+    } else {
+      cargarImagenesRemotas.value = true;
+    }
+  } catch (e) {
+    console.error("No se pudo cargar el ajuste de imágenes remotas:", e);
+  }
+}
+
+// Emits: VistaAjustes avisa cuando guardó un nuevo valor del interruptor.
+function actualizarAjusteImagenes(valor: boolean) {
+  cargarImagenesRemotas.value = valor;
+}
 
 // Carga las cuentas conectadas desde Rust (listar_cuentas).
 // Se llama al montar y cuando VistaCuentas avisa de un alta o baja.
@@ -128,6 +153,7 @@ function manejarTeclaGlobal(evento: KeyboardEvent) {
 // onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
   cargarCuentas();
+  cargarAjusteImagenesRemotas();
   window.addEventListener("keydown", manejarTeclaGlobal);
 });
 
@@ -172,6 +198,7 @@ function cambiarVista(vista: Vista) {
         v-if="modoCorreos === 'leyendo'"
         :correo="correoSeleccionado"
         :cuenta-id="cuentaActiva?.id ?? null"
+        :cargar-imagenes-remotas="cargarImagenesRemotas"
         @volver="volverALista"
       />
     </template>
@@ -190,6 +217,13 @@ function cambiarVista(vista: Vista) {
       v-else-if="vistaActual === 'cuentas'"
       :cuentas="cuentas"
       @cuentas-cambiadas="cargarCuentas"
+    />
+
+    <!-- Vista de ajustes: recibe el ajuste de imágenes remotas y avisa al cambiarlo -->
+    <VistaAjustes
+      v-else-if="vistaActual === 'ajustes'"
+      :cargar-imagenes-remotas="cargarImagenesRemotas"
+      @actualizar="actualizarAjusteImagenes"
     />
 
     <!-- Vista de redactar: recibe las cuentas reales por props -->

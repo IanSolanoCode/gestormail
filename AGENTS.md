@@ -33,18 +33,22 @@ src/
                           a "lista"; al cambiar de cuenta o de vista se resetea a "lista" sin selección.
                           ListaCorreos se mantiene montada con v-show mientras se lee y App guarda/restaura su
                           scrollTop con los métodos expuestos guardarScroll/restaurarScroll.
+                          También guarda cargarImagenesRemotas (por defecto true; se carga al montar con
+                          obtener_ajuste("cargar_imagenes_remotas")) y lo pasa por props a VisorCorreo y
+                          VistaAjustes; VistaAjustes avisa con @actualizar.
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
                           textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
                           proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta; tipo Vista ("correos" |
-                          "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas").
+                          "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas" | "ajustes").
   utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
   components/
     SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos,
-                          Spam, Enviados) y opciones Contactos, Grupos y Plantillas. Sin cuentas de ejemplo
-                          ni botón de Gmail. Props: vistaActual. Emit: cambiarVista.
+                          Spam, Enviados), opciones Contactos, Grupos y Plantillas, y sección propia al final
+                          con la opción Ajustes. Sin cuentas de ejemplo ni botón de Gmail.
+                          Props: vistaActual. Emit: cambiarVista.
     VistaCuentas.vue      Dos paneles: botón "Agregar cuenta de Gmail" + lista de cuentas reales (email y
                           proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
                           Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
@@ -56,16 +60,22 @@ src/
                           Cuentas". Expone guardarScroll/restaurarScroll para conservar el scrollTop.
                           Props: correos, correoSeleccionadoUid, cargando, error, hayCuenta.
                           Emits: seleccionar, actualizar.
-    VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo y cuentaId, emite "volver".
-                          Arriba: barra con flecha "←" (aria-label "Volver a la bandeja") y asunto. Debajo:
-                          cabecera (De, Para, Cc, fecha larga, asunto), cuerpo: HTML saneado con DOMPurify
-                          dentro de <iframe sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none';
-                          img-src data: [https: si se permiten imágenes]; style-src 'unsafe-inline'), o texto
-                          plano en <pre>. Nunca usa v-html. Imágenes remotas bloqueadas con aviso y botón por
-                          correo; clics en enlaces se interceptan y se abren con openUrl solo si son
-                          http/https/mailto. Esc dentro del iframe también emite "volver". Llama a
-                          obtener_correo (INBOX) e ignora respuestas atrasadas comparando el uid. Lista
-                          adjuntos (nombre y tamaño) con "Descarga disponible próximamente".
+    VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo, cuentaId y
+                          cargarImagenesRemotas; emite "volver". Arriba: barra con flecha "←" (aria-label
+                          "Volver a la bandeja") y asunto. Debajo: cabecera (De, Para, Cc, fecha larga,
+                          asunto), cuerpo: HTML saneado con DOMPurify dentro de <iframe
+                          sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none'; img-src data:
+                          [https: si el ajuste está activo o se permitió para este correo]; style-src
+                          'unsafe-inline'), o texto plano en <pre>. Nunca usa v-html. Si el ajuste global
+                          está activo, img-src data: https: desde el inicio, sin aviso ni botón; si está
+                          desactivado, imágenes remotas bloqueadas con aviso y botón por correo. Clics en
+                          enlaces se interceptan y se abren con openUrl solo si son http/https/mailto. Esc
+                          dentro del iframe también emite "volver". Llama a obtener_correo (INBOX) e ignora
+                          respuestas atrasadas comparando el uid. Lista adjuntos (nombre y tamaño) con
+                          "Descarga disponible próximamente".
+    VistaAjustes.vue      Panel "Privacidad" con interruptor "Cargar imágenes remotas en los correos" y
+                          texto de ayuda; al cambiarlo guarda con guardar_ajuste y emite @actualizar, con
+                          errores en pantalla. Props: cargarImagenesRemotas. Emit: actualizar.
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
@@ -90,7 +100,9 @@ src-tauri/
                           (metadatos de un archivo para adjuntos).
   src/db.rs               Todo lo de SQLite: EstadoDb(Mutex<Connection>), inicializar(), structs Contacto, Grupo
                           (camelCase), Plantilla y Cuenta (camelCase), y los comandos de contactos, grupos,
-                          plantillas y cuentas (listar_cuentas, eliminar_cuenta).
+                          plantillas, cuentas (listar_cuentas, eliminar_cuenta) y ajustes (obtener_ajuste,
+                          guardar_ajuste). Las claves de ajuste se validan en Rust contra una lista fija:
+                          solo "cargar_imagenes_remotas" con valores "true" o "false".
   src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
                           callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
                           tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
@@ -123,14 +135,15 @@ src-tauri/
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`, `obtener_correo`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `listar_correos`, `obtener_correo`, `obtener_ajuste`, `guardar_ajuste`.
 
-`listar_cuentas`/`eliminar_cuenta` están en `db.rs`; `listar_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
-- **Nunca usar `v-html`** con contenido de correos. El HTML del correo siempre pasa por DOMPurify y se muestra en `<iframe sandbox="allow-same-origin">` (sin `allow-scripts`) con `srcdoc` que incluye CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'` (o `img-src data: https:` si el usuario pulsa "Mostrar imágenes de este correo" para ese correo).
-- Las imágenes remotas están bloqueadas por defecto (píxeles de rastreo). Los enlaces del iframe se interceptan en el padre y solo se abren con el plugin opener si son `http`, `https` o `mailto`.
+- **Nunca usar `v-html`** con contenido de correos. El HTML del correo siempre pasa por DOMPurify y se muestra en `<iframe sandbox="allow-same-origin">` (sin `allow-scripts`) con `srcdoc` que incluye CSP `default-src 'none'; img-src data:[ https:]; style-src 'unsafe-inline'`.
+- **Imágenes remotas**: el ajuste `cargar_imagenes_remotas` vale `true` por defecto (si no existe en SQLite), de modo que la CSP permite `img-src data: https:` desde el inicio (nunca `http:`), sin aviso ni botón. Si el usuario lo desactiva, la CSP queda en `img-src data:` y, si el HTML tiene imágenes remotas, se muestra el aviso y el botón "Mostrar imágenes de este correo" (solo para ese correo). Riesgo asumido: con el ajuste activo se cargan píxeles de rastreo; por eso existe el interruptor en Ajustes > Privacidad.
+- Los enlaces del iframe se interceptan en el padre y solo se abren con el plugin opener si son `http`, `https` o `mailto`.
 - Limitación conocida: las imágenes incrustadas con `cid:` no se muestran todavía (el HTML saneado no las resuelve a datos) y la CSP las bloquea.
 
 Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` y `tauri-plugin-dialog`. Permisos en `capabilities/default.json`: `core:default`, `dialog:default` y `opener:allow-open-url` con scope explícito `http://*`, `https://*`, `mailto:*` (mínimo necesario; `conectar_cuenta_gmail` abre el navegador desde Rust sin pasar por capabilities). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `VisorCorreo` usa `openUrl` de `@tauri-apps/plugin-opener` para los enlaces de los correos.
@@ -149,7 +162,7 @@ Detalles de la base de datos:
 
 - Ruta: `app_data_dir()/gestormail.db`. En Windows: `C:\Users\<usuario>\AppData\Roaming\com.ian.gestormail\gestormail.db`. Está **fuera del repositorio**.
 - Al abrir se ejecuta `PRAGMA foreign_keys = ON;`.
-- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo) y `cuentas` (id, email UNIQUE, proveedor). Los tokens de las cuentas no se guardan en SQLite.
+- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo), `cuentas` (id, email UNIQUE, proveedor) y `ajustes` (clave TEXT PRIMARY KEY, valor TEXT NOT NULL). Los tokens de las cuentas no se guardan en SQLite. Las claves de `ajustes` solo pueden ser las de la lista fija de `db.rs` (`cargar_imagenes_remotas` = `"true"`/`"false"`).
 - La conexión se comparte como estado de Tauri: `app.manage(EstadoDb(Mutex::new(conexion)))` y los comandos la reciben con `State<'_, EstadoDb>`.
 
 ## Comandos útiles
@@ -167,6 +180,7 @@ Desde la raíz del proyecto:
 - Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista`, `modo: "ninguno" | "ver" | "editar"` o `modoCorreos: "lista" | "leyendo"`) en vez de varios booleanos.
 - El diseño general es una barra lateral fija (220px) y un área principal (`grid-template-columns: 220px 1fr`). Las vistas ocupan `grid-column: 2 / -1`; la de correos alterna lista o visor, nunca los dos visibles.
 - Los comandos que pueden fallar devuelven `Result<T, String>` con mensajes claros en español; el frontend los llama con `invoke` dentro de `try/catch` y muestra `String(e)` en pantalla.
+- Los ajustes usan las claves y valores de una lista fija validada en Rust (`validar_clave_ajuste`/`validar_valor_ajuste`); el frontend no decide qué claves son válidas.
 - Structs de Rust que se envían a Vue llevan `#[derive(Serialize)]`. Si tienen campos compuestos, usar `#[serde(rename_all = "camelCase")]` (como `Grupo.total_contactos` → `totalContactos`); las interfaces de `types.ts` deben coincidir.
 - Todo comando nuevo debe importarse y registrarse en `tauri::generate_handler![...]` en `src-tauri/src/lib.rs`.
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.

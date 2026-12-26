@@ -86,4 +86,5 @@ export type Vista =
   | "grupos"
   | "plantillas"
   | "redactar"
-  | "cuentas";
+  | "cuentas"
+  | "ajustes";
