@@ -8,7 +8,7 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 
 ## Qué hay hecho
 
-- Interfaz de tres columnas: barra lateral de cuentas/carpetas, lista de correos y visor del correo seleccionado.
+- Interfaz con barra lateral fija y bandeja estilo Gmail: la lista de correos o el visor ocupan todo el ancho (una sola vista a la vez), con vuelta a la lista sin perder la posición.
 - **Contactos** guardados en SQLite (agregar y listar, con aviso si el email ya existe).
 - **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
 - **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.

@@ -1,14 +1,18 @@
 # Progreso de Gestormail
 
-Estado del proyecto a 24 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
+Estado del proyecto a 26 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
 
 ## Hecho
 
 - **Base del proyecto**: Tauri 2 + Vue 3 + TypeScript + Vite. Repositorio Git con rama `main` y remoto `origin` en GitHub (`IanSolanoCode/gestormail`).
-- **Interfaz de tres columnas**:
+- **Interfaz de dos columnas: barra lateral fija + área principal**:
   - `SidebarCuentas`: opción Cuentas arriba del botón Redactar, carpetas (Bandeja de entrada, Favoritos, Spam, Enviados) y opciones Contactos, Grupos y Plantillas. Sin cuentas de ejemplo.
-  - `ListaCorreos` + `VisorCorreo`: bandeja real de Gmail (ver más abajo). Los no leídos se muestran en negrita, los favoritos con estrella y la fecha de forma corta (hoy: hora; este año: día y mes; antes: fecha completa). El visor muestra el contenido del correo seleccionado de forma segura (ver más abajo).
-  - Navegación entre vistas controlada por `vistaActual` en `App.vue`; las cuentas reales se cargan en `App.vue` con `listar_cuentas` y se pasan por props a `VistaCuentas` y `VistaRedactar`.
+  - **Bandeja estilo Gmail (una sola vista a la vez)**: `modoCorreos` (`"lista" | "leyendo"`) en `App.vue`.
+    - En `"lista"`, `ListaCorreos` ocupa todo el ancho: cada fila muestra remitente a la izquierda, asunto en el centro con ellipsis y fecha corta a la derecha (hoy: hora; este año: día y mes; antes: fecha completa); negrita en no leídos y estrella en favoritos; botón Actualizar arriba.
+    - Al hacer clic en un correo se pasa a `"leyendo"`: `VisorCorreo` ocupa todo el ancho con una barra superior (flecha `←` con `aria-label="Volver a la bandeja"` y asunto) y debajo la cabecera y el cuerpo seguros (ver más abajo).
+    - La flecha, el evento `volver` o la tecla Esc (en la ventana o dentro del iframe) vuelven a `"lista"`. `ListaCorreos` se mantiene montada con `v-show` y App guarda/restaura su `scrollTop` (`guardarScroll`/`restaurarScroll`) para no recargar ni perder la posición.
+    - Si cambia la cuenta activa o la vista (p. ej. a Contactos y volver), `modoCorreos` vuelve a `"lista"` y no queda ningún correo seleccionado.
+  - Navegación entre vistas controlada por `vistaActual` en `App.vue`; las cuentas reales se cargan en `App.vue` con `listar_cuentas` y se pasan por props a `VistaCuentas` y `VistaRedactar`. Las vistas Contactos, Grupos, Plantillas, Cuentas y Redactar conservan su diseño.
 - **Base de datos SQLite local** (`src-tauri/src/db.rs`) con `rusqlite` (`bundled`):
   - Archivo `gestormail.db` en `app_data_dir` (fuera del repo).
   - Conexión compartida como estado de Tauri (`Mutex<Connection>`), `PRAGMA foreign_keys = ON`.
@@ -78,7 +82,8 @@ Estado del proyecto a 24 de diciembre de 2026. Todo lo descrito aquí correspond
 - **Tabla intermedia `grupo_contactos`**: resuelve la relación muchos a muchos entre contactos y grupos; la clave primaria compuesta `(grupo_id, contacto_id)` evita duplicados y `ON DELETE CASCADE` limpia las relaciones huérfanas.
 - **Deduplicar destinatarios por email normalizado (`trim` + `toLowerCase`)**: un mismo contacto puede llegar a la vez desde un chip directo y desde un grupo; normalizar evita duplicados por mayúsculas o espacios y conservar el orden mantiene la lista predecible.
 - **Resolución de grupos en el frontend al añadir el chip** (`contactos_de_grupo` guardado en un `Map`): permite calcular el contador de destinatarios únicos en vivo con un `computed`; el coste es que esa caché puede quedar desactualizada mientras la pantalla está abierta.
-- **Un solo ref de estado para vistas y modos**: evita combinaciones imposibles entre booleanos (p. ej. editar y ver a la vez).
+- **Un solo ref de estado para vistas y modos**: evita combinaciones imposibles entre booleanos (p. ej. editar y ver a la vez, o lista y visor de correos a la vez con `modoCorreos`).
+- **Lista de correos con `v-show` y scroll guardado/restaurado**: evita recargar la bandeja o perder estado al leer; como `display:none` puede resetear `scrollTop`, App guarda la posición antes de ocultar y la restaura en `nextTick` al volver.
 - **Errores como `Result<T, String>`**: los comandos devuelven mensajes claros en español y el frontend los captura con `try/catch` y los muestra en pantalla.
 - **Cuentas cargadas en `App.vue` y pasadas por props**: `App.vue` es la única fuente de verdad de las cuentas conectadas; así `VistaCuentas` y `VistaRedactar` ven siempre la misma lista y, cuando una vista agrega o elimina, avisa con `cuentasCambiadas` y el padre recarga desde SQLite. Evita listas duplicadas y desincronizadas entre vistas.
 - **OAuth de Google con loopback en 127.0.0.1, puerto aleatorio, PKCE S256 y `state`**: es el flujo recomendado por Google para apps de escritorio; evita registrar un esquema propio y protege el código de autorización frente a interceptación local (PKCE) y CSRF (state).
@@ -128,3 +133,4 @@ Estado del proyecto a 24 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-23 — Arreglo del almacén de credenciales de Windows**: `keyring` pasa a tener la feature `windows-native` (antes usaba el mock en memoria y el refresh token se perdía al reiniciar); `guardar_refresh_token` verifica el guardado leyendo de vuelta y devuelve un error claro si falla.
 - **2026-12-23 — Bandeja real de Gmail (solo cabeceras)**: comando `listar_correos` con `EXAMINE`, `UID FETCH`, `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]` y `mail-parser`; `App.vue` carga `INBOX` (límite 50) para la primera cuenta con estados de carga/error y botón Actualizar; `ListaCorreos` con fecha corta y estrella de favorito; eliminado `correos_de_prueba`; visor con aviso de siguiente paso.
 - **2026-12-24 — Lectura del contenido del correo**: comando `obtener_correo` con límite de 25 MB y `BODY.PEEK[]`, structs `CorreoCompleto`/`AdjuntoInfo`; visor con DOMPurify + iframe sandbox + CSP, texto plano en `<pre>`, imágenes remotas bloqueadas con botón por correo, enlaces interceptados hacia opener y lista de adjuntos sin descarga; permiso mínimo `opener:allow-open-url` con scope http/https/mailto.
+- **2026-12-26 — Bandeja de una sola vista (estilo Gmail)**: `modoCorreos` (`lista`/`leyendo`), lista a todo el ancho con remitente/asunto/fecha en una fila, visor a todo el ancho con barra de volver y Esc, `v-show` + guardado/restauración de scroll, reseteo al cambiar de cuenta o vista y limpieza del layout de tres columnas.

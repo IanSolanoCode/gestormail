@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import type { Correo } from "../types";
 
 // Estructura del componente:
@@ -25,6 +26,25 @@ const emit = defineEmits<{
 function seleccionar(correo: Correo) {
   emit("seleccionar", correo);
 }
+
+// Referencia al contenedor con scroll para guardar/restaurar su posición
+// cuando el padre oculta la lista con v-show mientras se lee un correo.
+const seccion = ref<HTMLElement | null>(null);
+let scrollGuardado = 0;
+
+function guardarScroll() {
+  if (seccion.value) {
+    scrollGuardado = seccion.value.scrollTop;
+  }
+}
+
+function restaurarScroll() {
+  if (seccion.value) {
+    seccion.value.scrollTop = scrollGuardado;
+  }
+}
+
+defineExpose({ guardarScroll, restaurarScroll });
 
 // Formatea la fecha de forma corta y legible:
 // hoy -> hora; este año -> día y mes; antes -> fecha completa.
@@ -66,7 +86,7 @@ function formatearFecha(fecha: string): string {
 </script>
 
 <template>
-  <section class="lista-correos">
+  <section ref="seccion" class="lista-correos">
     <div class="cabecera">
       <h2>Bandeja de entrada</h2>
       <button
@@ -100,12 +120,13 @@ function formatearFecha(fecha: string): string {
           }"
           @click="seleccionar(correo)"
         >
-          <div class="linea">
-            <span class="remitente">{{ correo.remitente }}</span>
+          <!-- Fila a todo el ancho: remitente, asunto (con ellipsis) y fecha -->
+          <div class="remitente-celda">
             <span v-if="correo.favorito" class="estrella" title="Favorito">★</span>
-            <span class="fecha">{{ formatearFecha(correo.fecha) }}</span>
+            <span class="remitente">{{ correo.remitente }}</span>
           </div>
           <span class="asunto">{{ correo.asunto }}</span>
+          <span class="fecha">{{ formatearFecha(correo.fecha) }}</span>
         </li>
       </ul>
 
@@ -121,8 +142,8 @@ function formatearFecha(fecha: string): string {
 
 <style scoped>
 .lista-correos {
-  padding: 1rem;
-  border-right: 1px solid #d0d0d0;
+  grid-column: 2 / -1;
+  padding: 1rem 1.5rem;
   overflow-y: auto;
 }
 
@@ -167,10 +188,11 @@ h2 {
 }
 
 .correo {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  padding: 0.75rem;
+  display: grid;
+  grid-template-columns: minmax(110px, 220px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0.75rem;
   border-bottom: 1px solid #d0d0d0;
   border-radius: 6px;
   cursor: pointer;
@@ -190,14 +212,14 @@ h2 {
   background-color: rgba(100, 108, 255, 0.18);
 }
 
-.linea {
+.remitente-celda {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .remitente {
-  flex: 1;
   font-size: 0.95rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -207,19 +229,21 @@ h2 {
 .estrella {
   color: #e0a800;
   font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.asunto {
+  min-width: 0;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fecha {
   font-size: 0.75rem;
   opacity: 0.7;
   font-weight: 400;
-  white-space: nowrap;
-}
-
-.asunto {
-  font-size: 0.85rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

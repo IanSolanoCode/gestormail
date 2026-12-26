@@ -26,7 +26,13 @@ src/
   App.vue                 Estado raíz: cuentas reales (listar_cuentas; se recargan al recibir cuentasCambiadas
                           de VistaCuentas), cuentaActiva (por ahora la primera cuenta), correos reales de INBOX
                           (listar_correos con límite 50; se recargan al entrar en la vista correos o cambiar
-                          cuentaActiva), cargandoCorreos, errorCorreos, correo seleccionado y vistaActual.
+                          cuentaActiva), cargandoCorreos, errorCorreos, correo seleccionado, vistaActual y
+                          modoCorreos ("lista" | "leyendo"). La vista de correos muestra una sola cosa a la vez:
+                          en "lista" ListaCorreos ocupa todo el ancho; al hacer clic pasa a "leyendo" y
+                          VisorCorreo ocupa todo el ancho con barra de volver. La flecha, @volver o Esc vuelven
+                          a "lista"; al cambiar de cuenta o de vista se resetea a "lista" sin selección.
+                          ListaCorreos se mantiene montada con v-show mientras se lee y App guarda/restaura su
+                          scrollTop con los métodos expuestos guardarScroll/restaurarScroll.
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
@@ -43,19 +49,23 @@ src/
                           proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
                           Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
                           "Ajustes de la cuenta" (Próximamente). Props: cuentas. Emit: cuentasCambiadas.
-    ListaCorreos.vue      Lista de la bandeja (v-for por uid, remitente, asunto, fecha corta: hoy hora /
-                          este año día y mes / antes fecha completa; negrita si no leído, estrella si favorito,
-                          botón Actualizar, "Cargando…", errores y "Conecta una cuenta en Cuentas").
+    ListaCorreos.vue      Lista de la bandeja a todo el ancho (grid-column: 2 / -1). Cada fila: remitente
+                          a la izquierda (con estrella si favorito), asunto en el centro con ellipsis y fecha
+                          corta a la derecha (hoy: hora; este año: día y mes; antes: fecha completa); negrita
+                          si no leído; botón Actualizar arriba, "Cargando…", errores y "Conecta una cuenta en
+                          Cuentas". Expone guardarScroll/restaurarScroll para conservar el scrollTop.
                           Props: correos, correoSeleccionadoUid, cargando, error, hayCuenta.
                           Emits: seleccionar, actualizar.
-    VisorCorreo.vue       Recibe correo y cuentaId; llama a obtener_correo (INBOX) e ignora respuestas
-                          atrasadas comparando el uid. Cabecera (De, Para, Cc, fecha larga, asunto), cuerpo:
-                          HTML saneado con DOMPurify dentro de <iframe sandbox="allow-same-origin" srcdoc>
-                          con CSP (default-src 'none'; img-src data: [https: si se permiten imágenes];
-                          style-src 'unsafe-inline'), o texto plano en <pre>. Nunca usa v-html. Imágenes
-                          remotas bloqueadas con aviso y botón por correo; clics en enlaces se interceptan y
-                          se abren con openUrl solo si son http/https/mailto. Lista adjuntos (nombre y tamaño)
-                          con "Descarga disponible próximamente".
+    VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo y cuentaId, emite "volver".
+                          Arriba: barra con flecha "←" (aria-label "Volver a la bandeja") y asunto. Debajo:
+                          cabecera (De, Para, Cc, fecha larga, asunto), cuerpo: HTML saneado con DOMPurify
+                          dentro de <iframe sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none';
+                          img-src data: [https: si se permiten imágenes]; style-src 'unsafe-inline'), o texto
+                          plano en <pre>. Nunca usa v-html. Imágenes remotas bloqueadas con aviso y botón por
+                          correo; clics en enlaces se interceptan y se abren con openUrl solo si son
+                          http/https/mailto. Esc dentro del iframe también emite "volver". Llama a
+                          obtener_correo (INBOX) e ignora respuestas atrasadas comparando el uid. Lista
+                          adjuntos (nombre y tamaño) con "Descarga disponible próximamente".
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
@@ -154,7 +164,8 @@ Desde la raíz del proyecto:
 
 - Componentes Vue con `<script setup lang="ts">` y TypeScript; tipos compartidos en `src/types.ts`.
 - Datos hacia abajo por **props** y eventos hacia arriba por **emits** (`defineProps`, `defineEmits`). Las vistas de contactos, grupos, plantillas y cuentas hablan directamente con Rust; `App.vue` coordina la vista activa, los correos y las cuentas. Las cuentas se cargan una sola vez en `App.vue` (`listar_cuentas`) y se pasan por props a `VistaCuentas` y `VistaRedactar`; `VistaCuentas` avisa con `cuentasCambiadas` tras agregar o eliminar para que el padre recargue.
-- Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista` o `modo: "ninguno" | "ver" | "editar"`) en vez de varios booleanos.
+- Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista`, `modo: "ninguno" | "ver" | "editar"` o `modoCorreos: "lista" | "leyendo"`) en vez de varios booleanos.
+- El diseño general es una barra lateral fija (220px) y un área principal (`grid-template-columns: 220px 1fr`). Las vistas ocupan `grid-column: 2 / -1`; la de correos alterna lista o visor, nunca los dos visibles.
 - Los comandos que pueden fallar devuelven `Result<T, String>` con mensajes claros en español; el frontend los llama con `invoke` dentro de `try/catch` y muestra `String(e)` en pantalla.
 - Structs de Rust que se envían a Vue llevan `#[derive(Serialize)]`. Si tienen campos compuestos, usar `#[serde(rename_all = "camelCase")]` (como `Grupo.total_contactos` → `totalContactos`); las interfaces de `types.ts` deben coincidir.
 - Todo comando nuevo debe importarse y registrarse en `tauri::generate_handler![...]` en `src-tauri/src/lib.rs`.

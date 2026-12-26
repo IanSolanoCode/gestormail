@@ -16,6 +16,11 @@ const props = defineProps<{
   cuentaId: number | null;
 }>();
 
+// Emit para que App.vue vuelva de modo "leyendo" a "lista".
+const emit = defineEmits<{
+  volver: [];
+}>();
+
 const completo = ref<CorreoCompleto | null>(null);
 const cargando = ref(false);
 const error = ref("");
@@ -202,6 +207,14 @@ async function abrirEnlaceSeguro(href: string) {
   }
 }
 
+// Esc dentro del iframe (si el foco está ahí) también vuelve a la lista.
+function manejarTeclaEnIframe(evento: KeyboardEvent) {
+  if (evento.key === "Escape") {
+    evento.preventDefault();
+    emit("volver");
+  }
+}
+
 // Listener de clics dentro del iframe (permitido por allow-same-origin).
 function manejarClicEnIframe(evento: MouseEvent) {
   const objetivo = evento.target as Element | null;
@@ -227,6 +240,7 @@ function alCargarIframe() {
 
   ajustarAltura();
   doc.addEventListener("click", manejarClicEnIframe, true);
+  doc.addEventListener("keydown", manejarTeclaEnIframe, true);
 
   // Reajustamos cuando terminen de cargar las imágenes (si se permitieron).
   doc.querySelectorAll("img").forEach((img) => {
@@ -274,7 +288,22 @@ function formatearTamano(bytes: number): string {
     <!-- Sin correo seleccionado -->
     <p v-if="!correo" class="vacio">Selecciona un correo para leerlo.</p>
 
-    <article v-else class="contenido">
+    <template v-else>
+      <!-- Barra superior: flecha para volver y asunto del correo -->
+      <div class="barra-volver">
+        <button
+          type="button"
+          class="btn-volver"
+          aria-label="Volver a la bandeja"
+          title="Volver a la bandeja"
+          @click="emit('volver')"
+        >
+          ←
+        </button>
+        <span class="asunto-barra">{{ correo.asunto }}</span>
+      </div>
+
+    <article class="contenido">
       <header class="cabecera">
         <h2 class="asunto">{{ correo.asunto }}</h2>
         <p class="campo">
@@ -343,13 +372,50 @@ function formatearTamano(bytes: number): string {
         </section>
       </template>
     </article>
+    </template>
   </section>
 </template>
 
 <style scoped>
 .visor {
-  padding: 1rem;
+  grid-column: 2 / -1;
+  padding: 1rem 1.5rem;
   overflow-y: auto;
+}
+
+.barra-volver {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid #d0d0d0;
+}
+
+.btn-volver {
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  color: inherit;
+  background-color: transparent;
+}
+
+.btn-volver:hover {
+  background-color: rgba(100, 108, 255, 0.12);
+}
+
+.asunto-barra {
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cabecera {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Correo, Cuenta, Vista } from "./types";
 import SidebarCuentas from "./components/SidebarCuentas.vue";
@@ -26,7 +26,16 @@ const errorCorreos = ref("");
 // Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
 const correoSeleccionado = ref<Correo | null>(null);
 
-// Vista principal activa: "correos" (tres columnas) o "contactos" (panel único).
+// Modo de la vista de correos: "lista" (bandeja a todo el ancho) o "leyendo".
+const modoCorreos = ref<"lista" | "leyendo">("lista");
+
+// Referencia a ListaCorreos para guardar/restaurar su scroll al ocultarla.
+const listaRef = ref<{
+  guardarScroll: () => void;
+  restaurarScroll: () => void;
+} | null>(null);
+
+// Vista principal activa: "correos" u otra vista de la app.
 const vistaActual = ref<Vista>("correos");
 
 // Carga las cuentas conectadas desde Rust (listar_cuentas).
@@ -75,10 +84,13 @@ async function cargarCorreos() {
   }
 }
 
-// Carga la bandeja cuando se entra en la vista de correos o cambia la cuenta activa.
+// Al cambiar la cuenta activa o la vista: volver siempre a "lista" sin selección.
+// Además recarga la bandeja cuando se entra en la vista de correos.
 watch(
   [() => cuentaActiva.value?.id ?? null, vistaActual],
   ([, vista]) => {
+    modoCorreos.value = "lista";
+    correoSeleccionado.value = null;
     if (vista === "correos") {
       cargarCorreos();
     }
@@ -86,16 +98,42 @@ watch(
   { immediate: true },
 );
 
+// Emits: ListaCorreos avisa con "seleccionar" al hacer clic en una fila.
+// Guardamos el scroll de la lista y pasamos a modo "leyendo".
+function seleccionarCorreo(correo: Correo) {
+  listaRef.value?.guardarScroll();
+  correoSeleccionado.value = correo;
+  modoCorreos.value = "leyendo";
+}
+
+// Vuelve a la lista sin recargar y restaura su posición de scroll.
+function volverALista() {
+  modoCorreos.value = "lista";
+  nextTick(() => {
+    listaRef.value?.restaurarScroll();
+  });
+}
+
+// La tecla Esc también vuelve a la lista cuando se está leyendo un correo.
+function manejarTeclaGlobal(evento: KeyboardEvent) {
+  if (
+    evento.key === "Escape" &&
+    vistaActual.value === "correos" &&
+    modoCorreos.value === "leyendo"
+  ) {
+    volverALista();
+  }
+}
+
 // onMounted: se ejecuta cuando el componente ya está montado.
 onMounted(() => {
   cargarCuentas();
+  window.addEventListener("keydown", manejarTeclaGlobal);
 });
 
-// Emits: ListaCorreos avisa con "seleccionar" cuando el usuario hace clic
-// en una fila; aquí guardamos ese correo para mostrarlo en VisorCorreo.
-function seleccionarCorreo(correo: Correo) {
-  correoSeleccionado.value = correo;
-}
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", manejarTeclaGlobal);
+});
 
 // Emits: SidebarCuentas avisa con "cambiarVista" al pulsar una carpeta u opción.
 function cambiarVista(vista: Vista) {
@@ -104,8 +142,8 @@ function cambiarVista(vista: Vista) {
 </script>
 
 <template>
-  <!-- Diseño de tres columnas: cuentas/carpetas, lista de correos y visor.
-       En contactos, VistaContactos ocupa las columnas central y derecha. -->
+  <!-- Diseño de dos columnas: barra lateral fija y área principal.
+       En correos, el área principal muestra la lista o el visor (nunca ambos). -->
   <main class="app">
     <!-- Props hacia abajo: vista actual.
          Emits hacia arriba: @cambiar-vista actualiza la vista principal -->
@@ -115,9 +153,11 @@ function cambiarVista(vista: Vista) {
     />
 
     <template v-if="vistaActual === 'correos'">
-      <!-- Props hacia abajo: correos y correo seleccionado.
-           Emits hacia arriba: @seleccionar actualiza el correo seleccionado -->
+      <!-- La lista se mantiene montada y oculta con v-show mientras se lee,
+           para no recargarla ni perder su estado; el scroll se guarda/restaura. -->
       <ListaCorreos
+        v-show="modoCorreos === 'lista'"
+        ref="listaRef"
         :correos="correos"
         :correo-seleccionado-uid="correoSeleccionado?.uid ?? null"
         :cargando="cargandoCorreos"
@@ -127,10 +167,12 @@ function cambiarVista(vista: Vista) {
         @actualizar="cargarCorreos"
       />
 
-      <!-- Props hacia abajo: el correo seleccionado y la cuenta activa -->
+      <!-- Modo "leyendo": el visor ocupa todo el ancho disponible -->
       <VisorCorreo
+        v-if="modoCorreos === 'leyendo'"
         :correo="correoSeleccionado"
         :cuenta-id="cuentaActiva?.id ?? null"
+        @volver="volverALista"
       />
     </template>
 
@@ -158,7 +200,7 @@ function cambiarVista(vista: Vista) {
 <style scoped>
 .app {
   display: grid;
-  grid-template-columns: 220px 320px 1fr;
+  grid-template-columns: 220px 1fr;
   height: 100vh;
   text-align: left;
 }
@@ -189,8 +231,7 @@ body {
     background-color: #2f2f2f;
   }
 
-  .sidebar,
-  .lista-correos {
+  .sidebar {
     border-color: #4a4a4a !important;
   }
 
