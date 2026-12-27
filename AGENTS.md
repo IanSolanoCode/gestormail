@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. También se **envían correos reales por SMTP de Gmail con XOAUTH2** desde "Redactar" (texto plano y adjuntos reales leídos de disco). No se borran/mueven/copian correos y no se descargan adjuntos en el visor. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -51,6 +51,8 @@ src/
                           Destacados). Maneja @alternar-favorito (lista y visor), @marcar-no-leido y
                           @correo-leido (marcado automático ya hecho por el visor).
                           Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
+                          VistaRedactar se mantiene montada con v-show para que un envío en curso
+                          continúe si se cambia de vista y el resultado se vea al volver a Redactar.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
@@ -59,7 +61,9 @@ src/
                           rutaImap, tipo), EstadoCarpeta (rutaImap, total, noLeidos), PaginaCorreos (correos,
                           total, hayMas); tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
                           "redactar" | "cuentas" | "ajustes").
-  utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
+  utils/marcadores.ts     Funciones puras extraerMarcadores, rellenarMarcadores, marcadoresPendientes
+                          (nombres de los {{campo}} que TODAVÍA quedan en un texto final) y
+                          tieneMarcadoresVacios (detecta "{{}}" o "{{   }}" sin nombre de campo).
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -118,15 +122,44 @@ src/
                           y sección "Probar la plantilla" con marcadores y vista previa.
     VistaRedactar.vue     Redacción: Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
                           chips de destinatarios (contacto, grupo o email a mano), plantilla con marcadores,
-                          contador de destinatarios únicos, adjuntos (selector del sistema; solo se guardan
-                          las rutas y metadatos) y resumen simulado.
+                          contador de destinatarios únicos, adjuntos reales (selector del sistema; guarda
+                          rutas y metadatos, Rust los lee al enviar) y envío real por SMTP.
+                          Al pulsar Enviar valida cuenta, destinatarios, asunto y que no queden marcadores
+                          {{campo}} sin rellenar sobre el asunto y el cuerpo FINALES (con
+                          `marcadoresPendientes`: error "Campos sin rellenar: ..."; las llaves "{{}}" o
+                          "{{   }}" sin nombre dan "Hay llaves {{ }} sin nombre de campo"); luego muestra un
+                          panel de confirmación en pantalla (cuenta origen, nº y lista desplegable de
+                          destinatarios, asunto, nº y tamaño de adjuntos) con "Confirmar y enviar" y "Volver
+                          a editar". Casilla "Ocultar destinatarios entre sí (CCO)" activada por defecto si
+                          hay más de un destinatario. Mientras envía, campos bloqueados y botón "Enviando…"
+                          deshabilitado. Solo si el envío tiene éxito limpia el formulario y muestra
+                          "Correo enviado correctamente."; si falla, el borrador queda intacto con el error.
+                          Los inputs de marcador escuchan `@input` y `@change`, reemplazan el objeto
+                          `valores` y actualizan solo el tramo de texto de ese marcador (con posiciones
+                          guardadas), así conservan las ediciones manuales y la escritura letra a letra.
+                          La plantilla se aplica con un `watch` sobre `plantillaSeleccionadaId` (no con
+                          `@change`) y se comparan los ids como texto con `String(...)`.
+                          En desarrollo (`import.meta.env.DEV`) muestra arriba un panel monoespaciado
+                          `pre.diagnostico` con id/tipo de plantilla, plantillas cargadas, textos base,
+                          marcadores, valores, asunto/cuerpo actuales y la condición de casillas; al
+                          aplicar plantilla hace `console.log` solo en desarrollo con id, nombre y
+                          marcadores (nunca asunto, cuerpo ni datos de correos). Es temporal.
+    VistaRedactar.test.ts Pruebas de componente con Vitest + @vue/test-utils + jsdom: mockean
+                          `invoke` y cubren plantilla con `{{ caminar }}` (un solo input), la plantilla
+                          "denegado" con `{{ caminar  }}` y selección repetida, envío con valor, aviso si
+                          falta, edición manual del cuerpo, cambio de plantilla, `change`, foco y
+                          escritura letra a letra.
+  utils/marcadores.test.ts Pruebas puras de `extraerMarcadores`, `rellenarMarcadores`,
+                          `marcadoresPendientes` y `tieneMarcadoresVacios` (varios espacios, llamadas
+                          seguidas sin estado de regex y llaves vacías).
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
   Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
                           rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url,
                           keyring (con feature "windows-native"), async-imap (runtime-tokio),
-                          tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding).
+                          tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding),
+                          lettre (builder, hostname, smtp-transport, tokio1, tokio1-rustls-tls).
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
   capabilities/default.json  Permisos de Tauri: core:default, dialog:default y opener:allow-open-url con
                           scope solo http://*, https://* y mailto:* (mínimo para abrir enlaces con openUrl).
@@ -181,17 +214,35 @@ src-tauri/
                             borrar, mover, copiar, hacer EXPUNGE ni aceptar banderas arbitrarias.
                           - Los errores nunca incluyen remitentes, asuntos, contenido, adjuntos ni tokens; el
                             contenido de los correos es privado y no debe imprimirse ni registrarse en logs.
+  src/correo_smtp.rs      Envío real por SMTP de Gmail (smtp.gmail.com:465, TLS implícito con rustls,
+                          autenticación SASL XOAUTH2 mediante lettre y obtener_access_token). Comando
+                          enviar_correo(cuenta_id, destinatarios, ocultar_destinatarios, asunto, cuerpo,
+                          adjuntos) -> Result<(), String>.
+                          - Validaciones en Rust: 1..=100 destinatarios, formato de email válido sin CR/LF,
+                            sin repetidos (trim + minúsculas), asunto no vacío sin CR/LF, adjuntos existentes
+                            y que sean archivos, total de adjuntos <= 18 MB (Base64 ~24 MB, límite Gmail
+                            25 MB). Errores genéricos sin incluir direcciones, asunto, cuerpo ni nombres.
+                          - MIME: De = correo de la cuenta; si ocultar_destinatarios y >1 destinatario,
+                            Para = propia cuenta y el resto en Cco (Bcc); si no, todos en Para. Texto plano
+                            UTF-8; con adjuntos multipart/mixed leyendo los archivos y detectando MIME por
+                            extensión (application/octet-stream si se desconoce). Lettre codifica asunto y
+                            nombres no ASCII.
+                          - Timeout total de 60 s; sin reintentos automáticos (evitar duplicados). Si Gmail
+                            responde 535/534 al autenticar devuelve exactamente "La sesión de Google caducó.
+                            Elimina la cuenta y vuelve a conectarla.". No hace APPEND a IMAP: Gmail ya guarda
+                            la copia en Enviados.
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `obtener_ajuste`, `guardar_ajuste`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `enviar_correo`, `obtener_ajuste`, `guardar_ajuste`.
 
-`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido` y `marcar_favorito` en `correo_imap.rs`; `enviar_correo` en `correo_smtp.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
+- **Envío SMTP seguro**: `smtp.gmail.com:465` con TLS implícito verificado y solo `Mechanism::Xoauth2`; nunca se registran tokens, destinatarios, asunto, cuerpo ni nombres de adjuntos en logs/errores. Se rechazan CR/LF en asunto y direcciones (inyección de cabeceras). Sin reintentos automáticos y sin APPEND a IMAP (Gmail guarda la copia en Enviados). El frontend valida por usabilidad, pero Rust repite todas las validaciones.
 - **Lista blanca de banderas (`BanderaPermitida`)**: solo `\Seen` (`marcar_leido`) y `\Flagged` (`marcar_favorito`); los comandos reciben un `bool`, nunca una bandera desde el frontend. No hay comandos de borrar, mover, copiar ni `EXPUNGE`.
 - **`SELECT` vs `EXAMINE`**: la lectura (`listar_correos`, `obtener_correo`, `listar_carpetas`, `estado_carpetas`) sigue con `EXAMINE`/`STATUS` y `BODY.PEEK`; solo `marcar_leido` y `marcar_favorito` abren con `SELECT` para hacer `UID STORE +FLAGS.SILENT`/`-FLAGS.SILENT`. Si Gmail rechaza, error `"Gmail no permitió el cambio."`.
 - **Interfaz optimista**: App actualiza al instante `correos`/`correoSeleccionado` y el contador de no leídos; si falla, revierte solo el campo intentado identificando cuenta + carpeta + uid (el contador por su ruta si la cuenta no cambió) y muestra un aviso discreto. Tras favorito refresca contadores con `estado_carpetas` en segundo plano (incluye Destacados).
@@ -224,6 +275,8 @@ Detalles de la base de datos:
 Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
+- `npm test` — ejecuta las pruebas de componentes con Vitest (`vitest run`, DOM simulado jsdom).
+- `npx vitest run --reporter=verbose --disable-console-intercept` — muestra también los `console.log` de cada paso de la prueba.
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 
@@ -242,6 +295,7 @@ Desde la raíz del proyecto:
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
+- Pruebas de componentes: `vitest`, `@vue/test-utils` y `jsdom` como dependencias de desarrollo; configuración `test.environment = "jsdom"` en `vite.config.ts` (importando `defineConfig` de `vitest/config`). Los tests de vistas montan el componente real y mockean `@tauri-apps/api/core` (`invoke`) y `@tauri-apps/plugin-dialog`; no llaman a Tauri de verdad.
 
 ## Reglas para el asistente
 

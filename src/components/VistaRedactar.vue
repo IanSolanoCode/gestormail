@@ -3,13 +3,17 @@ import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
-import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
+import {
+  extraerMarcadores,
+  marcadoresPendientes,
+  rellenarMarcadores,
+  tieneMarcadoresVacios,
+} from "../utils/marcadores";
 
 // Estructura del componente:
 // - Recibe por props las cuentas conectadas (para el select "Desde").
 // - Habla con Rust para cargar contactos, grupos y plantillas.
-// - "Enviar" todavía no envía nada: solo calcula los destinatarios finales
-//   (resolviendo grupos y quitando repetidos) y muestra un resumen.
+// - "Enviar" valida, pide confirmación en pantalla y envía por SMTP real.
 
 // Props: cuentas conectadas que vienen de App.vue.
 const props = defineProps<{
@@ -17,19 +21,13 @@ const props = defineProps<{
 }>();
 
 // Destinatario en forma de chip: o es un email directo o es un grupo
-// que se resolverá con contactos_de_grupo al pulsar "Enviar".
+// que se resolverá con contactos_de_grupo al confirmar el envío.
 type Destinatario =
   | { tipo: "email"; clave: string; email: string; texto: string }
   | { tipo: "grupo"; clave: string; grupoId: number; texto: string };
 
-// Resumen que se muestra tras pulsar "Enviar".
-interface Resumen {
-  origen: Cuenta;
-  emails: string[];
-  asunto: string;
-  cuerpo: string;
-  adjuntos: string[];
-}
+// Fases del envío: editar -> confirmar -> enviando -> éxito.
+type FaseEnvio = "editando" | "confirmando" | "enviando" | "exito";
 
 // Límite habitual de Gmail: solo avisamos, no bloqueamos el envío.
 const LIMITE_ADJUNTOS = 25 * 1024 * 1024;
@@ -77,7 +75,16 @@ const cuerpo = ref("");
 const adjuntos = ref<Adjunto[]>([]);
 
 const error = ref("");
-const resumen = ref<Resumen | null>(null);
+const faseEnvio = ref<FaseEnvio>("editando");
+// Más de un destinatario: por defecto se ocultan entre sí (CCO).
+const ocultarDestinatarios = ref(true);
+// Panel de diagnóstico temporal: visible solo en desarrollo.
+const esDesarrollo = import.meta.env.DEV;
+
+// Mientras se confirma o se envía, el formulario queda bloqueado.
+const formularioBloqueado = computed(
+  () => faseEnvio.value === "confirmando" || faseEnvio.value === "enviando",
+);
 
 // Tamaño total de los adjuntos en bytes.
 const tamanoTotalAdjuntos = computed(() =>
@@ -142,6 +149,16 @@ const marcadores = computed(() => {
   ]);
   return [...todos];
 });
+
+// Datos solo para el panel de diagnóstico de desarrollo.
+const tipoPlantillaSeleccionadaId = computed(
+  () => typeof plantillaSeleccionadaId.value,
+);
+const idsPlantillas = computed(() =>
+  plantillas.value.map((plantilla) => plantilla.id),
+);
+// Mismo valor booleano que decide el v-if="marcadores.length" de las casillas.
+const casillasVisibles = computed(() => marcadores.value.length > 0);
 
 // Carga contactos, grupos y plantillas desde la base de datos.
 onMounted(async () => {
@@ -259,8 +276,10 @@ function alSeleccionarPlantilla() {
   error.value = "";
   valores.value = {};
 
+  // Comparamos como texto: el select siempre guarda strings, pero el id de
+  // la plantilla puede llegar como número desde Rust.
   const plantilla = plantillas.value.find(
-    (p) => String(p.id) === plantillaSeleccionadaId.value,
+    (p) => String(p.id) === String(plantillaSeleccionadaId.value),
   );
 
   if (!plantilla) {
@@ -269,13 +288,42 @@ function alSeleccionarPlantilla() {
     cuerpoBase.value = null;
     asunto.value = "";
     cuerpo.value = "";
+    tramosAsunto = [];
+    tramosCuerpo = [];
+    if (esDesarrollo) {
+      console.log("[Redactar] plantilla aplicada:", {
+        id: null,
+        nombre: null,
+        marcadores: [],
+      });
+    }
     return;
   }
 
   asuntoBase.value = plantilla.asunto;
   cuerpoBase.value = plantilla.cuerpo;
   actualizarCamposDesdeMarcadores();
+
+  if (esDesarrollo) {
+    const marcadoresDetectados = [
+      ...new Set([
+        ...extraerMarcadores(plantilla.asunto),
+        ...extraerMarcadores(plantilla.cuerpo),
+      ]),
+    ];
+    console.log("[Redactar] plantilla aplicada:", {
+      id: plantilla.id,
+      nombre: plantilla.nombre,
+      marcadores: marcadoresDetectados,
+    });
+  }
 }
+
+// Reaccionamos al valor del select con un watch (no con @change) para no
+// depender del orden entre el v-model y el handler del evento change.
+watch(plantillaSeleccionadaId, () => {
+  alSeleccionarPlantilla();
+});
 
 // Rellena asunto y cuerpo a partir del texto base de la plantilla y de los
 // valores actuales de los marcadores.
@@ -285,14 +333,231 @@ function actualizarCamposDesdeMarcadores() {
   }
   asunto.value = rellenarMarcadores(asuntoBase.value, valores.value);
   cuerpo.value = rellenarMarcadores(cuerpoBase.value ?? "", valores.value);
+  tramosAsunto = [];
+  tramosCuerpo = [];
 }
 
-// Al escribir en el input de un marcador guardamos su valor y actualizamos
-// asunto y cuerpo en el mismo paso.
+// Cada valor de marcador insertado en asunto o cuerpo ocupa un tramo
+// [inicio, fin). Así, al seguir escribiendo letra a letra en el input del
+// marcador, actualizamos solo ese tramo y no letras iguales de otras palabras.
+interface TramoValor {
+  marcador: string;
+  inicio: number;
+  fin: number;
+  // Texto original del marcador ({{ campo }}), para restaurarlo si se vacía.
+  literal: string;
+}
+
+let tramosAsunto: TramoValor[] = [];
+let tramosCuerpo: TramoValor[] = [];
+
+// Devuelve las apariciones literales de {{marcador}} en un texto, con posiciones.
+function buscarMarcadorLiteral(
+  texto: string,
+  marcador: string,
+): { inicio: number; fin: number; literal: string }[] {
+  const patron = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  const encontrados: { inicio: number; fin: number; literal: string }[] = [];
+  for (const coincidencia of texto.matchAll(patron)) {
+    if (coincidencia[1].trim() === marcador && coincidencia.index !== undefined) {
+      encontrados.push({
+        inicio: coincidencia.index,
+        fin: coincidencia.index + coincidencia[0].length,
+        literal: coincidencia[0],
+      });
+    }
+  }
+  return encontrados;
+}
+
+// Reemplaza en un campo las apariciones del marcador (literales o ya
+// insertadas) por su nuevo valor y recalcula las posiciones de todos los tramos.
+function aplicarValorEnCampo(
+  texto: string,
+  tramos: TramoValor[],
+  marcador: string,
+  nuevoValor: string,
+): { texto: string; tramos: TramoValor[] } {
+  const existentes = tramos.filter((t) => t.marcador === marcador);
+  // Si el usuario ya escribió el marcador a mano, evitamos duplicarlo.
+  const literales = buscarMarcadorLiteral(texto, marcador).filter(
+    (c) =>
+      !existentes.some((t) => c.inicio < t.fin && c.fin > t.inicio),
+  );
+
+  const objetivos = [
+    ...existentes.map((t) => ({
+      inicio: t.inicio,
+      fin: t.fin,
+      literal: t.literal,
+    })),
+    ...literales,
+  ].sort((a, b) => a.inicio - b.inicio);
+
+  if (objetivos.length === 0) {
+    return { texto, tramos };
+  }
+
+  let salida = "";
+  let cursor = 0;
+  const nuevosTramos: TramoValor[] = [];
+  const cambios: { inicioViejo: number; finViejo: number }[] = [];
+
+  for (const objetivo of objetivos) {
+    salida += texto.slice(cursor, objetivo.inicio);
+    const inicioNuevo = salida.length;
+    // Si el valor queda vacío, se restauran las llaves literales para que la
+    // validación avise de que el campo sigue pendiente.
+    salida += nuevoValor === "" ? objetivo.literal : nuevoValor;
+    const finNuevo = salida.length;
+    if (nuevoValor !== "") {
+      nuevosTramos.push({
+        marcador,
+        inicio: inicioNuevo,
+        fin: finNuevo,
+        literal: objetivo.literal,
+      });
+    }
+    cambios.push({ inicioViejo: objetivo.inicio, finViejo: objetivo.fin });
+    cursor = objetivo.fin;
+  }
+  salida += texto.slice(cursor);
+
+  // Reposiciona los tramos de los demás marcadores según los cambios de longitud.
+  for (const tramo of tramos) {
+    if (tramo.marcador === marcador) {
+      continue;
+    }
+    const seSolapa = cambios.some(
+      (c) => tramo.inicio < c.finViejo && tramo.fin > c.inicioViejo,
+    );
+    if (seSolapa) {
+      continue;
+    }
+    let desplazamiento = 0;
+    for (const objetivo of objetivos) {
+      if (objetivo.fin <= tramo.inicio) {
+        desplazamiento +=
+          (nuevoValor === "" ? objetivo.literal.length : nuevoValor.length) -
+          (objetivo.fin - objetivo.inicio);
+      }
+    }
+    nuevosTramos.push({
+      ...tramo,
+      inicio: tramo.inicio + desplazamiento,
+      fin: tramo.fin + desplazamiento,
+    });
+  }
+
+  return { texto: salida, tramos: nuevosTramos };
+}
+
+// Ajusta los tramos cuando el usuario edita a mano asunto o cuerpo: los que
+// quedan antes o después del cambio se conservan (desplazados si hace falta);
+// si la edición toca el valor de un marcador, ese tramo se descarta.
+function actualizarTramosTrasEdicion(
+  tramos: TramoValor[],
+  anterior: string,
+  nuevo: string,
+): TramoValor[] {
+  if (anterior === nuevo) {
+    return tramos;
+  }
+
+  // Caso frecuente: el texto nuevo añade o quita algo alrededor del anterior.
+  const posicionAnterior = nuevo.indexOf(anterior);
+  if (anterior !== "" && posicionAnterior !== -1) {
+    return tramos.map((t) => ({
+      ...t,
+      inicio: t.inicio + posicionAnterior,
+      fin: t.fin + posicionAnterior,
+    }));
+  }
+
+  let inicioComun = 0;
+  const minimo = Math.min(anterior.length, nuevo.length);
+  while (inicioComun < minimo && anterior[inicioComun] === nuevo[inicioComun]) {
+    inicioComun++;
+  }
+  let sufijoComun = 0;
+  while (
+    sufijoComun < anterior.length - inicioComun &&
+    sufijoComun < nuevo.length - inicioComun &&
+    anterior[anterior.length - 1 - sufijoComun] ===
+      nuevo[nuevo.length - 1 - sufijoComun]
+  ) {
+    sufijoComun++;
+  }
+  const finViejo = anterior.length - sufijoComun;
+  const delta = nuevo.length - anterior.length;
+
+  const resultado: TramoValor[] = [];
+  for (const tramo of tramos) {
+    if (tramo.fin <= inicioComun) {
+      resultado.push(tramo);
+    } else if (tramo.inicio >= finViejo && tramo.inicio >= inicioComun) {
+      resultado.push({
+        ...tramo,
+        inicio: tramo.inicio + delta,
+        fin: tramo.fin + delta,
+      });
+    }
+  }
+  return resultado;
+}
+
+// Edición manual del asunto o del cuerpo: actualiza el texto y los tramos.
+function alEditarCampo(campo: "asunto" | "cuerpo", evento: Event) {
+  const elemento = evento.target as HTMLInputElement | HTMLTextAreaElement;
+  const nuevoTexto = elemento.value;
+  if (campo === "asunto") {
+    tramosAsunto = actualizarTramosTrasEdicion(
+      tramosAsunto,
+      asunto.value,
+      nuevoTexto,
+    );
+    asunto.value = nuevoTexto;
+  } else {
+    tramosCuerpo = actualizarTramosTrasEdicion(
+      tramosCuerpo,
+      cuerpo.value,
+      nuevoTexto,
+    );
+    cuerpo.value = nuevoTexto;
+  }
+}
+
+// Al escribir/cambiar el input de un marcador reemplazamos el objeto valores
+// (para que Vue detecte siempre el cambio) y actualizamos SOLO ese marcador en
+// asunto y cuerpo, conservando las ediciones manuales del resto del texto.
 function alEscribirMarcador(marcador: string, evento: Event) {
   const input = evento.target as HTMLInputElement;
-  valores.value[marcador] = input.value;
-  actualizarCamposDesdeMarcadores();
+  const nuevoValor = input.value;
+  const anterior = valores.value[marcador] ?? "";
+
+  if (anterior === nuevoValor) {
+    return;
+  }
+
+  valores.value = { ...valores.value, [marcador]: nuevoValor };
+
+  const resultadoAsunto = aplicarValorEnCampo(
+    asunto.value,
+    tramosAsunto,
+    marcador,
+    nuevoValor,
+  );
+  asunto.value = resultadoAsunto.texto;
+  tramosAsunto = resultadoAsunto.tramos;
+
+  const resultadoCuerpo = aplicarValorEnCampo(
+    cuerpo.value,
+    tramosCuerpo,
+    marcador,
+    nuevoValor,
+  );
+  cuerpo.value = resultadoCuerpo.texto;
+  tramosCuerpo = resultadoCuerpo.tramos;
 }
 
 // --- Adjuntos ---
@@ -341,13 +606,33 @@ function quitarAdjunto(ruta: string) {
   adjuntos.value = adjuntos.value.filter((a) => a.ruta !== ruta);
 }
 
-// --- Envío (simulado) ---
+// --- Envío real ---
 
-// Botón "Enviar": valida, reutiliza destinatariosUnicos (sin volver a llamar
-// a Rust) y muestra el resumen.
-function enviar() {
+// Limpia el borrador solo cuando el envío ha tenido éxito.
+function limpiarFormulario() {
+  destinatarios.value = [];
+  contactosPorGrupo.value = new Map();
+  contactoSeleccionadoId.value = "";
+  grupoSeleccionadoId.value = "";
+  emailManual.value = "";
+  plantillaSeleccionadaId.value = "";
+  asuntoBase.value = null;
+  cuerpoBase.value = null;
+  valores.value = {};
+  asunto.value = "";
+  cuerpo.value = "";
+  tramosAsunto = [];
+  tramosCuerpo = [];
+  adjuntos.value = [];
+  ocultarDestinatarios.value = true;
+}
+
+// Botón "Enviar": valida el borrador y pasa al panel de confirmación.
+function prepararEnvio() {
   error.value = "";
-  resumen.value = null;
+  if (faseEnvio.value === "exito") {
+    faseEnvio.value = "editando";
+  }
 
   if (!cuentaOrigen.value) {
     error.value = "Selecciona una cuenta de origen.";
@@ -355,7 +640,6 @@ function enviar() {
   }
 
   const emails = destinatariosUnicos.value;
-
   if (emails.length === 0) {
     error.value = "Agrega al menos un destinatario.";
     return;
@@ -366,14 +650,76 @@ function enviar() {
     return;
   }
 
-  resumen.value = {
-    origen: cuentaOrigen.value,
-    emails,
-    asunto: asunto.value,
-    cuerpo: cuerpo.value,
-    // En el resumen solo incluimos los nombres de los adjuntos.
-    adjuntos: adjuntos.value.map((a) => a.nombre),
-  };
+  // Se valida el texto FINAL (asunto y cuerpo actuales), no el de la plantilla:
+  // solo se avisa si en lo que se va a enviar todavía queda algún {{campo}}.
+  const pendientes = [
+    ...new Set([
+      ...marcadoresPendientes(asunto.value),
+      ...marcadoresPendientes(cuerpo.value),
+    ]),
+  ];
+  if (pendientes.length > 0) {
+    error.value = `Campos sin rellenar: ${pendientes.join(", ")}`;
+    return;
+  }
+
+  // Llaves sin nombre de campo: {{}} o {{   }}.
+  if (
+    tieneMarcadoresVacios(asunto.value) ||
+    tieneMarcadoresVacios(cuerpo.value)
+  ) {
+    error.value = "Hay llaves {{ }} sin nombre de campo";
+    return;
+  }
+
+  faseEnvio.value = "confirmando";
+}
+
+// Botón "Volver a editar": vuelve al borrador intacto.
+function volverAEditar() {
+  if (faseEnvio.value === "enviando") {
+    return;
+  }
+  error.value = "";
+  faseEnvio.value = "editando";
+}
+
+// Botón "Confirmar y enviar": llama a Rust y limpia solo si tiene éxito.
+async function confirmarEnvio() {
+  if (faseEnvio.value !== "confirmando") {
+    return;
+  }
+
+  const cuenta = cuentaOrigen.value;
+  const emails = [...destinatariosUnicos.value];
+  if (!cuenta || emails.length === 0) {
+    error.value = "Faltan datos para enviar el correo.";
+    faseEnvio.value = "editando";
+    return;
+  }
+
+  error.value = "";
+  faseEnvio.value = "enviando";
+
+  try {
+    await invoke("enviar_correo", {
+      cuentaId: cuenta.id,
+      destinatarios: emails,
+      ocultarDestinatarios: ocultarDestinatarios.value,
+      asunto: asunto.value,
+      cuerpo: cuerpo.value,
+      adjuntos: adjuntos.value.map((adjunto) => adjunto.ruta),
+    });
+
+    // Solo tras un envío correcto se limpia el formulario.
+    limpiarFormulario();
+    error.value = "";
+    faseEnvio.value = "exito";
+  } catch (e) {
+    // Si falla, el borrador queda intacto y el error se muestra en pantalla.
+    error.value = String(e);
+    faseEnvio.value = "confirmando";
+  }
 }
 </script>
 
@@ -381,7 +727,27 @@ function enviar() {
   <section class="vista-redactar">
     <h2>Redactar correo</h2>
 
+    <!-- Panel de diagnóstico temporal: solo visible en desarrollo -->
+    <pre v-if="esDesarrollo" class="diagnostico">
+plantillaSeleccionadaId: {{ JSON.stringify(plantillaSeleccionadaId) }} · typeof: {{ tipoPlantillaSeleccionadaId }}
+plantillas.length: {{ plantillas.length }} · ids: {{ JSON.stringify(idsPlantillas) }}
+asuntoBase: {{ JSON.stringify(asuntoBase) }}
+cuerpoBase: {{ JSON.stringify(cuerpoBase) }}
+marcadores ({{ marcadores.length }}): {{ JSON.stringify(marcadores) }}
+valores: {{ JSON.stringify(valores) }}
+asunto: {{ JSON.stringify(asunto) }}
+cuerpo: {{ JSON.stringify(cuerpo) }}
+condición casillas (v-if="marcadores.length") → {{ casillasVisibles }} (marcadores.length = {{ marcadores.length }})
+    </pre>
+
+    <!-- Mensaje de éxito visible solo tras un envío correcto -->
+    <p v-if="faseEnvio === 'exito'" class="exito" role="status">
+      Correo enviado correctamente.
+    </p>
+
     <div class="formulario">
+      <!-- Campos bloqueados mientras se confirma/envía para evitar dobles envíos -->
+      <fieldset class="campos" :disabled="formularioBloqueado">
       <!-- Cuenta de origen: selector real o aviso si no hay cuentas -->
       <label class="campo">
         Desde
@@ -464,10 +830,21 @@ function enviar() {
         </details>
       </div>
 
+      <!-- CCO: solo aparece cuando hay más de un destinatario -->
+      <template v-if="destinatariosUnicos.length > 1">
+        <label class="cco">
+          <input v-model="ocultarDestinatarios" type="checkbox" />
+          <span>Ocultar destinatarios entre sí (CCO)</span>
+        </label>
+        <p class="ayuda">
+          Los destinatarios irán en Cco y no verán las direcciones de los demás.
+        </p>
+      </template>
+
       <!-- Plantilla opcional -->
       <label class="campo">
         Plantilla (opcional)
-        <select v-model="plantillaSeleccionadaId" @change="alSeleccionarPlantilla">
+        <select v-model="plantillaSeleccionadaId">
           <option value="">Sin plantilla</option>
           <option
             v-for="plantilla in plantillas"
@@ -488,6 +865,7 @@ function enviar() {
             type="text"
             :placeholder="marcador"
             @input="alEscribirMarcador(marcador, $event)"
+            @change="alEscribirMarcador(marcador, $event)"
           />
         </label>
       </div>
@@ -495,15 +873,21 @@ function enviar() {
       <!-- Asunto y cuerpo editables a mano -->
       <label class="campo">
         Asunto
-        <input v-model="asunto" type="text" placeholder="Asunto del correo" />
+        <input
+          :value="asunto"
+          type="text"
+          placeholder="Asunto del correo"
+          @input="alEditarCampo('asunto', $event)"
+        />
       </label>
 
       <label class="campo">
         Cuerpo
         <textarea
-          v-model="cuerpo"
+          :value="cuerpo"
           rows="8"
           placeholder="Escribe el cuerpo del correo"
+          @input="alEditarCampo('cuerpo', $event)"
         ></textarea>
       </label>
 
@@ -546,36 +930,67 @@ function enviar() {
           Los adjuntos superan los 25 MB (límite habitual de Gmail).
         </p>
       </div>
+      </fieldset>
 
       <p v-if="error" class="error">{{ error }}</p>
 
-      <div class="acciones">
+      <div v-if="faseEnvio === 'editando' || faseEnvio === 'exito'" class="acciones">
         <!-- Sin cuentas conectadas no se puede enviar -->
         <button
           type="button"
           class="btn-enviar"
           :disabled="props.cuentas.length === 0"
-          @click="enviar"
+          @click="prepararEnvio"
         >
           Enviar
         </button>
       </div>
 
-      <!-- Resumen del envío simulado -->
-      <div v-if="resumen" class="resumen">
-        <h3>Resumen (envío simulado)</h3>
-        <p><strong>Desde:</strong> {{ resumen.origen.email }} ({{ resumen.origen.proveedor }})</p>
-        <p><strong>Destinatarios:</strong> {{ resumen.emails.length }}</p>
-        <ul class="lista-emails">
-          <li v-for="email in resumen.emails" :key="email">{{ email }}</li>
-        </ul>
-        <p><strong>Asunto:</strong> {{ resumen.asunto }}</p>
-        <p><strong>Cuerpo:</strong></p>
-        <pre class="resumen-cuerpo">{{ resumen.cuerpo }}</pre>
+      <!-- Confirmación en pantalla antes de enviar de verdad -->
+      <div
+        v-if="faseEnvio === 'confirmando' || faseEnvio === 'enviando'"
+        class="confirmacion"
+      >
+        <h3>Confirmar envío</h3>
         <p>
-          <strong>Adjuntos:</strong>
-          {{ resumen.adjuntos.length ? resumen.adjuntos.join(", ") : "Ninguno" }}
+          <strong>Cuenta de origen:</strong>
+          {{ cuentaOrigen?.email }} ({{ cuentaOrigen?.proveedor }})
         </p>
+        <div class="resumen-destinatarios">
+          <strong>Destinatarios:</strong> {{ destinatariosUnicos.length }}
+          <details class="detalle-confirmacion">
+            <summary>Ver lista de destinatarios</summary>
+            <ul class="lista-emails">
+              <li v-for="email in destinatariosUnicos" :key="email">{{ email }}</li>
+            </ul>
+          </details>
+        </div>
+        <p v-if="ocultarDestinatarios && destinatariosUnicos.length > 1" class="nota">
+          Los destinatarios se enviarán en Cco (ocultos entre sí).
+        </p>
+        <p><strong>Asunto:</strong> {{ asunto }}</p>
+        <p>
+          <strong>Adjuntos:</strong> {{ adjuntos.length }}
+          ({{ formatearTamano(tamanoTotalAdjuntos) }})
+        </p>
+
+        <div class="acciones">
+          <button
+            type="button"
+            class="btn-enviar"
+            :disabled="faseEnvio === 'enviando'"
+            @click="confirmarEnvio"
+          >
+            {{ faseEnvio === "enviando" ? "Enviando…" : "Confirmar y enviar" }}
+          </button>
+          <button
+            type="button"
+            :disabled="faseEnvio === 'enviando'"
+            @click="volverAEditar"
+          >
+            Volver a editar
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -602,6 +1017,61 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+}
+
+.campos {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.campos:disabled {
+  opacity: 0.7;
+}
+
+.cco {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cco input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: #646cff;
+}
+
+.ayuda {
+  margin: -0.5rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+
+.diagnostico {
+  margin: 0 0 0.9rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed #c27a00;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo,
+    monospace;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+}
+
+.exito {
+  margin: 0 0 0.9rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #1e8e3e;
+  border-radius: 6px;
+  color: #1e8e3e;
+  font-weight: 600;
 }
 
 .campo {
@@ -818,25 +1288,49 @@ textarea {
   font-weight: 600;
 }
 
-.resumen {
+.confirmacion {
   padding: 0.75rem 1rem;
   border: 1px solid #646cff;
   border-radius: 6px;
 }
 
-.resumen p {
+.confirmacion p,
+.confirmacion .resumen-destinatarios {
   margin: 0 0 0.5rem;
 }
 
+.confirmacion .acciones button:not(.btn-enviar) {
+  padding: 0.55rem 1rem;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  background-color: transparent;
+}
+
+.confirmacion .acciones button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.detalle-confirmacion {
+  display: inline-block;
+  margin-left: 0.35rem;
+  font-weight: 400;
+}
+
+.detalle-confirmacion summary {
+  cursor: pointer;
+}
+
 .lista-emails {
-  margin: 0 0 0.75rem;
+  margin: 0.25rem 0 0;
   padding-left: 1.25rem;
 }
 
-.resumen-cuerpo {
-  margin: 0;
-  white-space: pre-wrap;
-  font: inherit;
-  line-height: 1.6;
+.nota {
+  font-size: 0.85rem;
+  opacity: 0.8;
 }
 </style>

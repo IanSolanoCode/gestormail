@@ -12,7 +12,7 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 - **Contactos** guardados en SQLite (agregar y listar, con aviso si el email ya existe).
 - **Grupos de contactos** con relación muchos a muchos: crear grupos, añadir/quitar contactos y ver cuántos tiene cada grupo.
 - **Plantillas de correo** con CRUD completo, marcadores `{{campo}}` y una sección para probar cómo se rellenan.
-- **Pantalla de redactar**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), aplicación de plantillas, contador en vivo de destinatarios únicos, selección de adjuntos con el diálogo del sistema (solo se guardan las rutas y se muestra su tamaño) y un resumen de envío simulado.
+- **Pantalla de redactar con envío real**: cuenta de origen, destinatarios en chips (contacto, grupo o email a mano), plantillas con marcadores, contador en vivo de destinatarios únicos, adjuntos reales, opción CCO y confirmación en pantalla antes de enviar por SMTP de Gmail con OAuth2.
 - **Conexión de una cuenta de Gmail** con OAuth 2.0 para aplicaciones de escritorio (PKCE, `state`, callback local en `127.0.0.1`); el refresh token se guarda en el almacén de credenciales del sistema y el access token solo vive en memoria.
 - **Listado de carpetas reales de Gmail por IMAP con XOAUTH2** (prueba inicial en la vista de cuentas).
 - **Carpetas reales de Gmail en la barra lateral** con contadores de no leídos, y **bandeja paginada** de 50 en 50 con las cabeceras de los correos de la carpeta activa (remitente, asunto, fecha, leído, favorito), en modo solo lectura, más **visor de contenido** con HTML saneado en un iframe aislado y adjuntos listados sin descarga.
@@ -22,7 +22,7 @@ Está construido con **Tauri 2**, **Vue 3**, **TypeScript** y **Rust**, con una 
 
 ## Funciones planeadas
 
-- Descargar adjuntos, mostrar imágenes incrustadas `cid:` y SMTP para Gmail usando la cuenta ya conectada.
+- Descargar adjuntos y mostrar imágenes incrustadas `cid:` en el visor.
 - Marcar como leído y gestionar favoritos reflejados en el buzón.
 - Envío real de correos, incluidos los adjuntos seleccionados (limpiando el formulario solo tras un envío correcto).
 - Soporte para Microsoft y Yahoo.
