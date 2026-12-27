@@ -146,12 +146,23 @@ src-tauri/
                           ajustes.rs    validación de la lista fija de claves/valores y comandos
                                         obtener_ajuste/guardar_ajuste ("cargar_imagenes_remotas" y
                                         "marcar_leido_al_abrir", ambas con "true" o "false").
-  src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
-                          callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
-                          tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
-                          almacén del sistema y comando conectar_cuenta_gmail. También guarda el access token
-                          SOLO en memoria (EstadoTokens: Mutex<HashMap<correo, token + caducidad>>) y lo renueva
-                          con el refresh token mediante la función interna obtener_access_token (no es comando).
+  src/google_auth/        Inicio de sesión con Google dividido por responsabilidad; mod.rs solo declara
+                          los submódulos y reexporta con pub use las funciones que usan lib.rs, db y
+                          correo_imap (EstadoTokens, registrar_estado, olvidar_token_en_memoria,
+                          eliminar_refresh_token, conectar_cuenta_gmail; obtener_access_token con
+                          pub(crate) use para conservar su visibilidad original):
+                          tokens.rs          Caché de access tokens SOLO en memoria (EstadoTokens:
+                                             Mutex<HashMap<correo, token + caducidad>>), margen de
+                                             renovación de 5 minutos y registro del estado de Tauri.
+                          credenciales.rs    Lectura de google_client.json en tiempo de ejecución, refresh
+                                             token en el almacén del sistema (keyring, comprobación
+                                             leyendo de vuelta) y renovación del access token mediante
+                                             obtener_access_token (función interna, no comando).
+                          servidor_local.rs  Listener temporal en 127.0.0.1 con puerto aleatorio, una
+                                             sola petición, comprobación de state y timeout de 2 minutos.
+                          inicio_sesion.rs   Flujo OAuth 2.0 de escritorio (PKCE S256, state, URLs y
+                                             scopes), lectura del correo (id_token o userinfo) y comando
+                                             conectar_cuenta_gmail.
   src/correo_imap/        Módulo IMAP de Gmail dividido por responsabilidad; mod.rs solo declara los
                           submódulos y reexporta con pub use los comandos para conservar las rutas
                           crate::correo_imap::... (lib.rs no cambia):
