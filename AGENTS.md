@@ -134,11 +134,18 @@ src-tauri/
   src/lib.rs              run(): plugins dialog y opener, setup que inicializa la BD y registra EstadoTokens,
                           generate_handler con todos los comandos, struct InfoArchivo + greet e info_archivo
                           (metadatos de un archivo para adjuntos).
-  src/db.rs               Todo lo de SQLite: EstadoDb(Mutex<Connection>), inicializar(), structs Contacto, Grupo
-                          (camelCase), Plantilla y Cuenta (camelCase), y los comandos de contactos, grupos,
-                          plantillas, cuentas (listar_cuentas, eliminar_cuenta) y ajustes (obtener_ajuste,
-                          guardar_ajuste). Las claves de ajuste se validan en Rust contra una lista fija:
-                          "cargar_imagenes_remotas" y "marcar_leido_al_abrir", ambas con "true" o "false".
+  src/db/                 Módulo SQLite dividido por responsabilidad; mod.rs declara los submódulos y
+                          reexporta con pub use lo público para conservar las rutas crate::db::*:
+                          conexion.rs   EstadoDb(Mutex<Connection>), ruta_base_datos e inicializar() con
+                                        PRAGMA foreign_keys y la creación de tablas en orden.
+                          contactos.rs  struct Contacto y comandos agregar_contacto/listar_contactos.
+                          grupos.rs     struct Grupo (camelCase) y comandos de grupos y sus miembros.
+                          plantillas.rs struct Plantilla y CRUD de plantillas.
+                          cuentas.rs    struct Cuenta (camelCase), guardar/obtener/listar/eliminar cuentas
+                                        (el borrado limpia credenciales llamando a google_auth).
+                          ajustes.rs    validación de la lista fija de claves/valores y comandos
+                                        obtener_ajuste/guardar_ajuste ("cargar_imagenes_remotas" y
+                                        "marcar_leido_al_abrir", ambas con "true" o "false").
   src/google_auth.rs      Inicio de sesión con Google (OAuth 2.0 para apps de escritorio): PKCE S256, state,
                           callback loopback en 127.0.0.1 con puerto aleatorio y timeout de 2 minutos, canje de
                           tokens, lectura del correo (id_token o userinfo), guardado del refresh token en el
@@ -188,7 +195,7 @@ docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, pro
 
 Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `obtener_ajuste`, `guardar_ajuste`.
 
-`listar_cuentas`/`eliminar_cuenta`/`obtener_ajuste`/`guardar_ajuste` están en `db.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`agregar_contacto`/`listar_contactos` están en `db/contactos.rs`; los de grupos en `db/grupos.rs`; los de plantillas en `db/plantillas.rs`; `listar_cuentas`/`eliminar_cuenta` en `db/cuentas.rs`; `obtener_ajuste`/`guardar_ajuste` en `db/ajustes.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
@@ -216,7 +223,7 @@ Detalles de la base de datos:
 
 - Ruta: `app_data_dir()/gestormail.db`. En Windows: `C:\Users\<usuario>\AppData\Roaming\com.ian.gestormail\gestormail.db`. Está **fuera del repositorio**.
 - Al abrir se ejecuta `PRAGMA foreign_keys = ON;`.
-- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo), `cuentas` (id, email UNIQUE, proveedor) y `ajustes` (clave TEXT PRIMARY KEY, valor TEXT NOT NULL). Los tokens de las cuentas no se guardan en SQLite. Las claves de `ajustes` solo pueden ser las de la lista fija de `db.rs` (`cargar_imagenes_remotas` y `marcar_leido_al_abrir`, ambas `"true"`/`"false"`).
+- Tablas: `contactos` (id, nombre, email UNIQUE), `grupos` (id, nombre UNIQUE), `grupo_contactos` (grupo_id, contacto_id, PK compuesta, FKs con `ON DELETE CASCADE`), `plantillas` (id, nombre UNIQUE, asunto, cuerpo), `cuentas` (id, email UNIQUE, proveedor) y `ajustes` (clave TEXT PRIMARY KEY, valor TEXT NOT NULL). Los tokens de las cuentas no se guardan en SQLite. Las claves de `ajustes` solo pueden ser las de la lista fija de `db/ajustes.rs` (`cargar_imagenes_remotas` y `marcar_leido_al_abrir`, ambas `"true"`/`"false"`).
 - La conexión se comparte como estado de Tauri: `app.manage(EstadoDb(Mutex::new(conexion)))` y los comandos la reciben con `State<'_, EstadoDb>`.
 
 ## Comandos útiles
