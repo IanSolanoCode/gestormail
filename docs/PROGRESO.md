@@ -1,6 +1,6 @@
 # Progreso de Gestormail
 
-Estado del proyecto a 26 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
+Estado del proyecto a 27 de diciembre de 2026. Todo lo descrito aquí corresponde al código que existe en el repositorio.
 
 ## Hecho
 
@@ -48,7 +48,7 @@ Estado del proyecto a 26 de diciembre de 2026. Todo lo descrito aquí correspond
   - Al agregar o eliminar emite `cuentasCambiadas`; `App.vue` recarga `listar_cuentas` y actualiza las props de `VistaCuentas` y `VistaRedactar`.
   - Sección temporal "Carpetas de Gmail" en el modo `ver` con botón "Cargar carpetas" que llama a `listar_carpetas` y muestra nombre y tipo.
 - **IMAP de Gmail (solo listar carpetas)**:
-  - Módulo `src-tauri/src/correo_imap.rs` con comando `listar_carpetas(cuenta_id)` y struct `Carpeta` (`nombre`, `rutaImap`, `tipo`, con `camelCase`).
+  - Módulo `src-tauri/src/correo_imap/` (`mod.rs`, `conexion.rs`, `carpetas.rs`, `listado.rs`, `lectura.rs`, `banderas.rs`) con comando `listar_carpetas(cuenta_id)` y struct `Carpeta` (`nombre`, `rutaImap`, `tipo`, con `camelCase`).
   - Conexión TLS a `imap.gmail.com:993` con `async-imap` (runtime tokio), `tokio-rustls` (proveedor `ring`) y certificados raíz del sistema (`rustls-native-certs`); autenticación `AUTHENTICATE XOAUTH2` con correo y access token.
   - El tipo de carpeta se deduce de los atributos IMAP (`\Inbox`/INBOX, `\Sent`, `\Drafts`, `\Trash`, `\Junk`, `\Flagged`, `\All`, `\Important`); el resto es `"etiqueta"`; se ignoran las `\Noselect`. Se hace `LOGOUT` al terminar.
   - `google_auth.rs`: `obtener_access_token` (función interna, no comando) con caché en memoria `EstadoTokens` (`Mutex<HashMap<correo, token + caducidad>>`), margen de renovación de 5 minutos y renovación con el refresh token de `keyring`; ante `invalid_grant` devuelve "La sesión de Google caducó. Elimina la cuenta y vuelve a conectarla.".
@@ -155,3 +155,4 @@ Estado del proyecto a 26 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-26 — Carpetas reales en la barra lateral y paginación**: comando `estado_carpetas` (una conexión, `STATUS (MESSAGES UNSEEN)`, omite fallos), `listar_correos` paginado con `PaginaCorreos` por rango de secuencia (`FETCH` con `UID`, sin `UID SEARCH ALL`), decodificación UTF-7 modificada para `nombreVisible`, carpetas reales ordenadas en español con contadores, `carpetaActiva` pasada a lista y visor, y "Cargar más"/"Actualizar" con respuestas atrasadas ignoradas (commit `b219ce4`, subido a `main`).
 - **2026-12-26 — Marcar leído y favorito en Gmail**: comandos `marcar_leido`/`marcar_favorito` con `SELECT` + `UID STORE +/-FLAGS.SILENT`, lista blanca `BanderaPermitida` (`\Seen`/`\Flagged`) y error "Gmail no permitió el cambio."; ajuste `marcar_leido_al_abrir` (por defecto `true`) con segundo interruptor en Ajustes; estrella clicable en cada fila de la lista; botones de favorito y "Marcar como no leído" en el visor; marcado automático solo tras cargar bien el contenido; interfaz optimista con reversión por cuenta/carpeta/uid y refresco de contadores en segundo plano.
 - **2026-12-26 — Ordena `db.rs` en módulos por responsabilidad**: `src-tauri/src/db.rs` pasa a `src-tauri/src/db/` con `mod.rs` (submódulos y `pub use` para conservar las rutas `crate::db::*`), `conexion.rs`, `contactos.rs`, `grupos.rs`, `plantillas.rs`, `cuentas.rs` y `ajustes.rs`; sin cambios de SQL, comandos, mensajes, claves de ajustes ni seguridad. Etiqueta local `antes-de-ordenar`; `cargo check` ejecutado tras cada submódulo (`npm run build` sin cambios de frontend).
+- **2026-12-27 — Ordena `correo_imap.rs` en módulos por responsabilidad**: `src-tauri/src/correo_imap.rs` pasa a `src-tauri/src/correo_imap/` con `mod.rs` (solo submódulos y `pub use` de los seis comandos para conservar las rutas y dejar `lib.rs` sin cambios), `conexion.rs` (`conectar_y_autenticar` `pub(super)`, TLS verificado y XOAUTH2), `carpetas.rs` (`listar_carpetas`/`estado_carpetas`), `listado.rs` (`listar_correos`), `lectura.rs` (`obtener_correo`, límite 25 MB) y `banderas.rs` (`marcar_leido`/`marcar_favorito`, lista blanca `BanderaPermitida`); sin cambios de comportamiento, mensajes, consultas IMAP ni seguridad. `cargo check` tras cada submódulo y `npm run build` correctos; sin `println!`/`eprintln!`/`dbg!`/`log::` en los archivos nuevos.

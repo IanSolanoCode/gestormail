@@ -152,7 +152,19 @@ src-tauri/
                           almacén del sistema y comando conectar_cuenta_gmail. También guarda el access token
                           SOLO en memoria (EstadoTokens: Mutex<HashMap<correo, token + caducidad>>) y lo renueva
                           con el refresh token mediante la función interna obtener_access_token (no es comando).
-  src/correo_imap.rs      Conexión IMAP a imap.gmail.com:993 con TLS (tokio-rustls + certificados raíz del
+  src/correo_imap/        Módulo IMAP de Gmail dividido por responsabilidad; mod.rs solo declara los
+                          submódulos y reexporta con pub use los comandos para conservar las rutas
+                          crate::correo_imap::... (lib.rs no cambia):
+                          conexion.rs   TLS verificado con certificados raíz del sistema (imap.gmail.com:993),
+                                        SASL XOAUTH2 con el access token en memoria y `conectar_y_autenticar`
+                                        (pub(super), compartida por los submódulos hermanos).
+                          carpetas.rs   listar_carpetas y estado_carpetas (atributos IMAP, UTF-7 modificado y
+                                        STATUS).
+                          listado.rs    listar_correos (página de cabeceras con EXAMINE + FETCH/BODY.PEEK).
+                          lectura.rs    obtener_correo (límite de 25 MB, EXAMINE + UID FETCH/BODY.PEEK[]).
+                          banderas.rs   marcar_leido y marcar_favorito (lista blanca `BanderaPermitida`:
+                                        solo \Seen y \Flagged; SELECT + UID STORE +/-FLAGS.SILENT).
+                          Conexión IMAP a imap.gmail.com:993 con TLS (tokio-rustls + certificados raíz del
                           sistema) y autenticación SASL XOAUTH2 (usuario + access token en memoria).
                           - listar_carpetas(cuenta_id) -> Vec<Carpeta> (nombre, nombreVisible, rutaImap, tipo);
                             el tipo se deduce de los atributos IMAP (\Inbox/INBOX, \Sent, \Drafts, \Trash,
@@ -195,7 +207,7 @@ docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, pro
 
 Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `obtener_ajuste`, `guardar_ajuste`.
 
-`agregar_contacto`/`listar_contactos` están en `db/contactos.rs`; los de grupos en `db/grupos.rs`; los de plantillas en `db/plantillas.rs`; `listar_cuentas`/`eliminar_cuenta` en `db/cuentas.rs`; `obtener_ajuste`/`guardar_ajuste` en `db/ajustes.rs`; `listar_carpetas`, `estado_carpetas`, `listar_correos` y `obtener_correo` en `correo_imap.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`agregar_contacto`/`listar_contactos` están en `db/contactos.rs`; los de grupos en `db/grupos.rs`; los de plantillas en `db/plantillas.rs`; `listar_cuentas`/`eliminar_cuenta` en `db/cuentas.rs`; `obtener_ajuste`/`guardar_ajuste` en `db/ajustes.rs`; `listar_carpetas` y `estado_carpetas` en `correo_imap/carpetas.rs`; `listar_correos` en `correo_imap/listado.rs`; `obtener_correo` en `correo_imap/lectura.rs`; `marcar_leido` y `marcar_favorito` en `correo_imap/banderas.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
