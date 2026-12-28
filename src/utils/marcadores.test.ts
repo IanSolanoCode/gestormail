@@ -115,6 +115,7 @@ describe("llavesInvalidas", () => {
   it("detecta llaves vacías {{}} y {{ }}", () => {
     expect(llavesInvalidas("Hola {{}}")).toBe(true);
     expect(llavesInvalidas("Hola {{ }}")).toBe(true);
+    expect(llavesInvalidas("su proceso de {{ }} fue rechazado")).toBe(true);
   });
 
   it("detecta una llave de apertura sin cerrar", () => {
