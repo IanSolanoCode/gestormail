@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
 // Estructura del componente:
-// - Recibe por props los valores actuales de los dos ajustes desde App.vue.
+// - Recibe por props los valores actuales de los dos ajustes y la versión de
+//   recarga desde App.vue.
+// - Al entrar o pulsar de nuevo Ajustes vuelve a leer los ajustes de SQLite.
 // - Guarda cada cambio en SQLite con guardar_ajuste y avisa al padre con emits.
 
 const props = defineProps<{
   cargarImagenesRemotas: boolean;
   marcarLeidoAlAbrir: boolean;
+  versionRecarga: number;
 }>();
 
 // Emits: avisan a App.vue del nuevo valor ya guardado de cada ajuste.
@@ -23,6 +26,61 @@ const valorMarcarLeido = ref(props.marcarLeidoAlAbrir);
 const guardandoImagenes = ref(false);
 const guardandoMarcarLeido = ref(false);
 const error = ref("");
+// Marca de versión local para ignorar respuestas atrasadas.
+let versionCarga = 0;
+
+// Lee de nuevo ambos ajustes desde Rust y sincroniza con App.vue.
+async function recargarAjustes() {
+  if (guardandoImagenes.value || guardandoMarcarLeido.value) {
+    return;
+  }
+  const solicitud = ++versionCarga;
+  try {
+    const [imagenes, marcarLeido] = await Promise.all([
+      invoke<string | null>("obtener_ajuste", {
+        clave: "cargar_imagenes_remotas",
+      }),
+      invoke<string | null>("obtener_ajuste", {
+        clave: "marcar_leido_al_abrir",
+      }),
+    ]);
+    if (solicitud !== versionCarga) {
+      return;
+    }
+    const nuevoImagenes =
+      imagenes === "true"
+        ? true
+        : imagenes === "false"
+          ? false
+          : props.cargarImagenesRemotas;
+    const nuevoMarcar =
+      marcarLeido === "true"
+        ? true
+        : marcarLeido === "false"
+          ? false
+          : props.marcarLeidoAlAbrir;
+    valorImagenes.value = nuevoImagenes;
+    valorMarcarLeido.value = nuevoMarcar;
+    error.value = "";
+    emit("actualizar", nuevoImagenes);
+    emit("actualizarMarcarLeido", nuevoMarcar);
+  } catch (e) {
+    if (solicitud === versionCarga) {
+      error.value = String(e);
+    }
+  }
+}
+
+onMounted(() => {
+  void recargarAjustes();
+});
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    void recargarAjustes();
+  },
+);
 
 // Mantienen los interruptores sincronizados si App.vue cambia los ajustes.
 watch(
@@ -42,6 +100,7 @@ watch(
 async function alCambiarImagenes(evento: Event) {
   const input = evento.target as HTMLInputElement;
   const nuevo = input.checked;
+  versionCarga++;
   error.value = "";
   guardandoImagenes.value = true;
 
@@ -64,6 +123,7 @@ async function alCambiarImagenes(evento: Event) {
 async function alCambiarMarcarLeido(evento: Event) {
   const input = evento.target as HTMLInputElement;
   const nuevo = input.checked;
+  versionCarga++;
   error.value = "";
   guardandoMarcarLeido.value = true;
 

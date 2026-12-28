@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Contacto, Grupo } from "../types";
 
 // Estructura del componente:
-// - No recibe props ni emite eventos: habla directamente con Rust.
+// - Recibe la versión de recarga de App para volver a pedir grupos y contactos
+//   al entrar o al pulsar de nuevo Grupos en la barra lateral.
 // - Panel izquierdo: crear grupos y elegir uno de la lista.
 // - Panel derecho: contactos del grupo seleccionado, con opciones para
 //   quitar contactos o agregar contactos que aún no pertenecen al grupo.
+
+const props = defineProps<{
+  versionRecarga: number;
+}>();
 
 const grupos = ref<Grupo[]>([]);
 const todosContactos = ref<Contacto[]>([]);
@@ -18,6 +23,8 @@ const nuevoGrupo = ref("");
 // Valor del <select>; se guarda como texto y se convierte a número al agregar.
 const contactoParaAgregar = ref("");
 const error = ref("");
+// Marca de versión local para ignorar respuestas atrasadas.
+let versionCarga = 0;
 
 // Contactos que todavía no están en el grupo seleccionado.
 // Se comparan los ids de todos los contactos con los del grupo actual.
@@ -26,28 +33,70 @@ const contactosDisponibles = computed(() => {
   return todosContactos.value.filter((c) => !idsEnGrupo.has(c.id));
 });
 
-// Recarga la lista de grupos y, si hay uno seleccionado, sus contactos.
+// Recarga grupos y contactos; conserva el grupo seleccionado si sigue existiendo
+// y no toca el texto que se está escribiendo en el formulario.
 async function recargarDatos() {
-  grupos.value = await invoke<Grupo[]>("listar_grupos");
+  const solicitud = ++versionCarga;
+  const [gruposCargados, contactosCargados] = await Promise.all([
+    invoke<Grupo[]>("listar_grupos"),
+    invoke<Contacto[]>("listar_contactos"),
+  ]);
+  if (solicitud !== versionCarga) {
+    return;
+  }
 
-  if (grupoSeleccionadoId.value === null) {
+  grupos.value = gruposCargados;
+  todosContactos.value = contactosCargados;
+
+  const idSeleccionado = grupoSeleccionadoId.value;
+  if (
+    idSeleccionado === null ||
+    !gruposCargados.some((grupo) => grupo.id === idSeleccionado)
+  ) {
+    grupoSeleccionadoId.value = null;
     contactosGrupo.value = [];
-  } else {
-    contactosGrupo.value = await invoke<Contacto[]>("contactos_de_grupo", {
-      grupoId: grupoSeleccionadoId.value,
-    });
+    contactoParaAgregar.value = "";
+    return;
+  }
+
+  const miembros = await invoke<Contacto[]>("contactos_de_grupo", {
+    grupoId: idSeleccionado,
+  });
+  if (solicitud !== versionCarga) {
+    return;
+  }
+  contactosGrupo.value = miembros;
+
+  if (
+    contactoParaAgregar.value !== "" &&
+    !contactosCargados.some(
+      (contacto) => String(contacto.id) === contactoParaAgregar.value,
+    )
+  ) {
+    contactoParaAgregar.value = "";
   }
 }
 
-// Al montar, cargamos los grupos y todos los contactos para el selector.
-onMounted(async () => {
+async function recargarVista() {
+  error.value = "";
   try {
-    todosContactos.value = await invoke<Contacto[]>("listar_contactos");
     await recargarDatos();
   } catch (e) {
     error.value = String(e);
   }
+}
+
+// Al montar y al cambiar la versión de recarga se piden de nuevo los datos.
+onMounted(() => {
+  void recargarVista();
 });
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    void recargarVista();
+  },
+);
 
 // Crea un grupo nuevo y recarga la lista de grupos.
 async function crearGrupo() {
@@ -68,13 +117,20 @@ async function seleccionarGrupo(grupo: Grupo) {
   error.value = "";
   grupoSeleccionadoId.value = grupo.id;
   contactoParaAgregar.value = "";
+  const solicitud = ++versionCarga;
 
   try {
-    contactosGrupo.value = await invoke<Contacto[]>("contactos_de_grupo", {
+    const miembros = await invoke<Contacto[]>("contactos_de_grupo", {
       grupoId: grupo.id,
     });
+    if (solicitud !== versionCarga) {
+      return;
+    }
+    contactosGrupo.value = miembros;
   } catch (e) {
-    error.value = String(e);
+    if (solicitud === versionCarga) {
+      error.value = String(e);
+    }
   }
 }
 

@@ -46,6 +46,9 @@ const errorCargarMas = ref("");
 
 // Secuencia para descartar respuestas atrasadas de listar_correos.
 let secuenciaCorreos = 0;
+let secuenciaCuentas = 0;
+let secuenciaCarpetas = 0;
+let secuenciaEstados = 0;
 let cuentaIdAnterior: number | null = null;
 
 // Correo seleccionado actualmente; se pasa como prop a ListaCorreos y VisorCorreo.
@@ -70,6 +73,18 @@ let temporizadorAviso: number | undefined;
 
 // Vista principal activa: "correos" u otra vista de la app.
 const vistaActual = ref<Vista>("correos");
+
+// Contador de recarga por vista: se incrementa al pulsar su opción en la barra
+// lateral (también si ya estaba activa) y cada vista lo observa con watch.
+const versionesRecarga = ref<Record<Vista, number>>({
+  correos: 0,
+  contactos: 0,
+  grupos: 0,
+  plantillas: 0,
+  redactar: 0,
+  cuentas: 0,
+  ajustes: 0,
+});
 
 // Nombre amigable (en español) de la carpeta activa para el encabezado de la lista.
 const nombreCarpetaActiva = computed(() => {
@@ -316,31 +331,46 @@ function correoMarcadoLeido(info: {
 // Carga las cuentas conectadas desde Rust (listar_cuentas).
 // Se llama al montar y cuando VistaCuentas avisa de un alta o baja.
 async function cargarCuentas() {
+  const solicitud = ++secuenciaCuentas;
   try {
-    cuentas.value = await invoke<Cuenta[]>("listar_cuentas");
+    const lista = await invoke<Cuenta[]>("listar_cuentas");
+    if (solicitud !== secuenciaCuentas) {
+      return;
+    }
+    cuentas.value = lista;
   } catch (e) {
-    console.error("No se pudieron cargar las cuentas:", e);
+    if (solicitud === secuenciaCuentas) {
+      console.error("No se pudieron cargar las cuentas:", e);
+    }
   }
 }
 
 // Carga las carpetas reales de la cuenta activa y luego sus contadores.
 async function cargarCarpetas() {
-  if (!cuentaActiva.value) {
+  const cuenta = cuentaActiva.value;
+  if (!cuenta) {
     carpetas.value = [];
     estadosCarpetas.value = {};
     errorCarpetas.value = "";
     return;
   }
 
+  const solicitud = ++secuenciaCarpetas;
   errorCarpetas.value = "";
 
   try {
     const lista = await invoke<Carpeta[]>("listar_carpetas", {
-      cuentaId: cuentaActiva.value.id,
+      cuentaId: cuenta.id,
     });
+    if (solicitud !== secuenciaCarpetas || cuentaActiva.value?.id !== cuenta.id) {
+      return;
+    }
     carpetas.value = lista;
     await cargarEstadosCarpetas(lista.map((carpeta) => carpeta.rutaImap));
   } catch (e) {
+    if (solicitud !== secuenciaCarpetas || cuentaActiva.value?.id !== cuenta.id) {
+      return;
+    }
     // Si falla la carga se avisa en la barra lateral (que deja Bandeja de entrada visible).
     carpetas.value = [];
     estadosCarpetas.value = {};
@@ -362,14 +392,15 @@ async function cargarEstadosCarpetas(rutas?: string[]) {
     return;
   }
 
+  const solicitud = ++secuenciaEstados;
   try {
     const estados = await invoke<EstadoCarpeta[]>("estado_carpetas", {
       cuentaId: id,
       rutas: listaRutas,
     });
 
-    // Ignoramos si la cuenta cambió mientras se pedían los contadores.
-    if (cuentaActiva.value?.id !== id) {
+    // Ignoramos si la cuenta cambió o llegó una recarga posterior.
+    if (solicitud !== secuenciaEstados || cuentaActiva.value?.id !== id) {
       return;
     }
 
@@ -379,7 +410,7 @@ async function cargarEstadosCarpetas(rutas?: string[]) {
     }
     estadosCarpetas.value = mapa;
   } catch (e) {
-    if (cuentaActiva.value?.id !== id) {
+    if (solicitud !== secuenciaEstados || cuentaActiva.value?.id !== id) {
       return;
     }
     errorCarpetas.value = String(e);
@@ -524,14 +555,25 @@ async function actualizarBandeja() {
 
 // Emits: SidebarCuentas avisa con la ruta real de la carpeta elegida.
 function seleccionarCarpeta(rutaImap: string) {
+  // Pulsar la carpeta ya activa equivale a "Actualizar" y vuelve a la lista.
   if (vistaActual.value === "correos" && carpetaActiva.value === rutaImap) {
+    modoCorreos.value = "lista";
+    correoSeleccionado.value = null;
+    void actualizarBandeja();
     return;
   }
-  if (carpetaActiva.value !== rutaImap) {
+
+  const cambiaCarpeta = carpetaActiva.value !== rutaImap;
+  const entraEnCorreos = vistaActual.value !== "correos";
+  if (cambiaCarpeta) {
     carpetaActiva.value = rutaImap;
   }
-  if (vistaActual.value !== "correos") {
+  if (entraEnCorreos) {
     vistaActual.value = "correos";
+  }
+  if (cambiaCarpeta || entraEnCorreos) {
+    // El watch recarga la lista; aquí refrescamos también los contadores.
+    void cargarEstadosCarpetas();
   }
 }
 
@@ -609,6 +651,8 @@ onBeforeUnmount(() => {
 // Emits: SidebarCuentas avisa con "cambiarVista" al pulsar una carpeta u opción.
 function cambiarVista(vista: Vista) {
   vistaActual.value = vista;
+  // Siempre incrementa: si ya era la vista activa, fuerza su recarga.
+  versionesRecarga.value[vista] += 1;
 }
 </script>
 
@@ -666,18 +710,28 @@ function cambiarVista(vista: Vista) {
     </template>
 
     <!-- Vista de contactos: ocupa la columna central y la derecha -->
-    <VistaContactos v-else-if="vistaActual === 'contactos'" />
+    <VistaContactos
+      v-else-if="vistaActual === 'contactos'"
+      :version-recarga="versionesRecarga.contactos"
+    />
 
     <!-- Vista de grupos: también ocupa las columnas central y derecha -->
-    <VistaGrupos v-else-if="vistaActual === 'grupos'" />
+    <VistaGrupos
+      v-else-if="vistaActual === 'grupos'"
+      :version-recarga="versionesRecarga.grupos"
+    />
 
     <!-- Vista de plantillas: ocupa las columnas central y derecha -->
-    <VistaPlantillas v-else-if="vistaActual === 'plantillas'" />
+    <VistaPlantillas
+      v-else-if="vistaActual === 'plantillas'"
+      :version-recarga="versionesRecarga.plantillas"
+    />
 
     <!-- Vista de cuentas: recibe las cuentas y avisa para recargarlas -->
     <VistaCuentas
       v-else-if="vistaActual === 'cuentas'"
       :cuentas="cuentas"
+      :version-recarga="versionesRecarga.cuentas"
       @cuentas-cambiadas="cargarCuentas"
     />
 
@@ -686,6 +740,7 @@ function cambiarVista(vista: Vista) {
       v-else-if="vistaActual === 'ajustes'"
       :cargar-imagenes-remotas="cargarImagenesRemotas"
       :marcar-leido-al-abrir="marcarLeidoAlAbrir"
+      :version-recarga="versionesRecarga.ajustes"
       @actualizar="actualizarAjusteImagenes"
       @actualizar-marcar-leido="actualizarAjusteMarcarLeido"
     />
@@ -696,6 +751,8 @@ function cambiarVista(vista: Vista) {
       <VistaRedactar
         v-if="vistaActual === 'redactar'"
         :cuentas="cuentas"
+        :version-recarga="versionesRecarga.redactar"
+        @recargar-cuentas="cargarCuentas"
       />
     </KeepAlive>
 

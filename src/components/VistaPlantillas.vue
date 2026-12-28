@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Plantilla } from "../types";
 import { extraerVariables, llavesInvalidas } from "../utils/marcadores";
 
 // Estructura del componente:
-// - No recibe props ni emite eventos: habla directamente con Rust.
+// - Recibe la versión de recarga de App para volver a pedir las plantillas al
+//   entrar o al pulsar de nuevo Plantillas en la barra lateral.
 // - Panel izquierdo: lista de plantillas y botón "Nueva plantilla".
 // - Panel derecho: cambia según el modo ("ninguno", "ver" o "editar").
+
+const props = defineProps<{
+  versionRecarga: number;
+}>();
 
 type Modo = "ninguno" | "ver" | "editar";
 
@@ -56,19 +61,71 @@ function tieneLlavesInvalidas(plantilla: Plantilla): boolean {
   );
 }
 
+// Marca de versión local para ignorar respuestas atrasadas.
+let versionCarga = 0;
+
 // Carga la lista de plantillas desde la base de datos (ordenada por nombre).
 async function cargarPlantillas() {
-  plantillas.value = await invoke<Plantilla[]>("listar_plantillas");
+  const solicitud = ++versionCarga;
+  const lista = await invoke<Plantilla[]>("listar_plantillas");
+  if (solicitud !== versionCarga) {
+    return;
+  }
+  plantillas.value = lista;
 }
 
-// Al montar el componente mostramos las plantillas guardadas.
-onMounted(async () => {
+// Recarga la lista y reconcilia la selección sin borrar lo que se está editando.
+async function recargarPlantillas() {
+  error.value = "";
   try {
-    await cargarPlantillas();
+    const solicitud = ++versionCarga;
+    const lista = await invoke<Plantilla[]>("listar_plantillas");
+    if (solicitud !== versionCarga) {
+      return;
+    }
+    plantillas.value = lista;
+
+    // En medio de una edición (o creando una nueva) no se tocan los campos.
+    if (modo.value === "editar") {
+      return;
+    }
+
+    if (plantillaSeleccionadaId.value === null) {
+      return;
+    }
+
+    const actual = lista.find(
+      (plantilla) => plantilla.id === plantillaSeleccionadaId.value,
+    );
+    if (!actual) {
+      plantillaSeleccionadaId.value = null;
+      nombre.value = "";
+      asunto.value = "";
+      cuerpo.value = "";
+      confirmandoEliminar.value = false;
+      modo.value = "ninguno";
+      return;
+    }
+
+    if (modo.value === "ver") {
+      cargarEnFormulario(actual);
+    }
   } catch (e) {
     error.value = String(e);
   }
+}
+
+// Al montar y al cambiar la versión de recarga se piden de nuevo las plantillas.
+onMounted(() => {
+  void recargarPlantillas();
 });
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    void recargarPlantillas();
+  },
+);
 
 // Vuelca una plantilla en los campos del editor.
 function cargarEnFormulario(plantilla: Plantilla) {

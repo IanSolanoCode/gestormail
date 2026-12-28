@@ -54,6 +54,13 @@ src/
                           VistaRedactar, que va dentro de <KeepAlive> con v-if="vistaActual === 'redactar'"
                           para que un envío en curso continúe y muestre su resultado al volver.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
+                          Recarga de datos: mantiene `versionesRecarga` (contador por vista) que se
+                          incrementa en `cambiarVista` aunque se pulse la opción ya activa; cada vista lo
+                          recibe por prop `versionRecarga` y lo observa con watch (y onMounted/onActivated)
+                          para volver a llamar a sus comandos de carga. Los contadores/bandeja usan
+                          `secuenciaCuentas`, `secuenciaCarpetas`, `secuenciaEstados` y `secuenciaCorreos`
+                          para descartar respuestas atrasadas. Pulsar la carpeta ya activa equivale a
+                          "Actualizar" (lista y contadores) y vuelve a modo lista.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
                           textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
@@ -68,6 +75,11 @@ src/
                           valor y trata el valor como texto literal) y llavesInvalidas (true con {{}} o
                           {{ }} vacías, {{ sin cerrar, }} suelta o llaves anidadas). Sus 19 pruebas
                           (Vitest, npm test) están en utils/marcadores.test.ts (sin montar componentes).
+  utils/borrador.ts       Funciones puras de reconciliación del borrador de Redactar con datos
+                          recargados: reconciliarPlantillaBorrador (mantener/cerrar si la plantilla
+                          cambió o desapareció) y reconciliarGruposBorrador (quitar chips de grupos
+                          eliminados, actualizar nombre y devolver ids para refrescar miembros). Pruebas
+                          Vitest en utils/borrador.test.ts.
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -84,7 +96,9 @@ src/
     VistaCuentas.vue      Dos paneles: botón "Agregar cuenta de Gmail" + lista de cuentas reales (email y
                           proveedor) a la izquierda; panel derecho con modos "ninguno" | "ver" | "confirmando".
                           Ver muestra correo, proveedor, Eliminar cuenta (confirmación en pantalla) y
-                          "Ajustes de la cuenta" (Próximamente). Props: cuentas. Emit: cuentasCambiadas.
+                          "Ajustes de la cuenta" (Próximamente). Props: cuentas y versionRecarga; al entrar o
+                          al cambiar la versión emite cuentasCambiadas para recargar la lista. Conserva la
+                          selección si la cuenta sigue existiendo; si desaparece vuelve a "ninguno".
     ListaCorreos.vue      Lista de la carpeta activa a todo el ancho (grid-column: 2 / -1). Encabezado con
                           nombre de la carpeta, rango "1–50 de N" y botón Actualizar. Cada fila: remitente a
                           la izquierda (con estrella si favorito), asunto en el centro con ellipsis y fecha
@@ -118,11 +132,18 @@ src/
     VistaAjustes.vue      Panel "Privacidad" con dos interruptores: "Cargar imágenes remotas en los
                           correos" y "Marcar como leído al abrir un correo". Al cambiarlos guarda con
                           guardar_ajuste y emite actualizar / actualizarMarcarLeido; errores en pantalla.
-                          Props: cargarImagenesRemotas, marcarLeidoAlAbrir.
+                          Props: cargarImagenesRemotas, marcarLeidoAlAbrir y versionRecarga; al entrar o
+                          al cambiar la versión vuelve a leer ambos ajustes con obtener_ajuste.
                           Emits: actualizar, actualizarMarcarLeido.
-    VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
+    VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos). Recibe
+                          versionRecarga y recarga la lista sin borrar el formulario.
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
+                          Recibe versionRecarga, recarga grupos/contactos y conserva la selección si el
+                          grupo sigue existiendo (si no, vuelve a "ninguno"); no borra el texto del formulario.
     VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas.
+                          Recibe versionRecarga: al entrar o pulsar de nuevo Plantillas recarga la lista,
+                          conserva la selección si existe (si no, "ninguno") y en modo "editar" no toca
+                          el texto que se está escribiendo.
                           En "ver" muestra "Variables de esta plantilla" con la lista de nombres únicos
                           detectados en orden (o "Esta plantilla no tiene variables"). En el editor una
                           ayuda con v-pre dice "Escribe {{nombre}} donde quieras un espacio para rellenar
@@ -168,6 +189,15 @@ src/
                             dobles llamadas. Si Gmail acepta muestra el mensaje de aceptación/rebote y solo
                             entonces limpia todo el formulario (incluido el cierre del panel de plantilla y
                             sus casillas); si falla conserva el borrador y muestra el error.
+                          - Recarga al entrar o pulsar de nuevo Redactar (prop versionRecarga + watch,
+                            onMounted/onActivated con desduplicado): vuelve a pedir contactos, grupos,
+                            plantillas y emite recargarCuentas a App, sin borrar el borrador. Si hay envío
+                            en curso no recarga (lo deja pendiente). Reconcilia la plantilla elegida con
+                            reconciliarPlantillaBorrador (si cambió/desapareció cierra el panel con aviso)
+                            y los chips con reconciliarGruposBorrador (quita eliminados, actualiza nombre)
+                            y vuelve a pedir contactos_de_grupo de los grupos que siguen en el borrador.
+                            Guarda ultimaVersionRecarga/versionCarga para evitar recargas dobles y
+                            respuestas atrasadas.
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
@@ -332,7 +362,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
-- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; ahora `utils/marcadores.test.ts`).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts` y `utils/borrador.test.ts`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 

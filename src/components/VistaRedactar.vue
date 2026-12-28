@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
+import type { DestinatarioBorrador } from "../utils/borrador";
+import {
+  reconciliarGruposBorrador,
+  reconciliarPlantillaBorrador,
+} from "../utils/borrador";
 import { extraerVariables, reemplazarVariables } from "../utils/marcadores";
 
 // Estructura del componente:
@@ -12,16 +17,19 @@ import { extraerVariables, reemplazarVariables } from "../utils/marcadores";
 //   enviar_correo. La vista se mantiene viva con KeepAlive en App.vue para que
 //   un envío en curso termine y muestre su resultado al volver.
 
-// Props: cuentas conectadas que vienen de App.vue.
+// Props: cuentas conectadas y versión de recarga que vienen de App.vue.
 const props = defineProps<{
   cuentas: Cuenta[];
+  versionRecarga: number;
+}>();
+
+const emit = defineEmits<{
+  recargarCuentas: [];
 }>();
 
 // Destinatario en forma de chip: o es un email directo o es un grupo
 // que se resolverá con contactos_de_grupo al pulsar "Enviar".
-type Destinatario =
-  | { tipo: "email"; clave: string; email: string; texto: string }
-  | { tipo: "grupo"; clave: string; grupoId: number; texto: string };
+type Destinatario = DestinatarioBorrador;
 
 // Datos congelados del correo que se muestran en la confirmación.
 interface Confirmacion {
@@ -72,11 +80,14 @@ const grupoSeleccionadoId = ref("");
 const emailManual = ref("");
 
 const plantillaSeleccionadaId = ref("");
+// Copia de la plantilla elegida para detectar si cambia o se elimina al recargar.
+const plantillaEnBorrador = ref<Plantilla | null>(null);
 // Valores del formulario de variables de la plantilla seleccionada.
 const valoresPlantilla = ref<Record<string, string>>({});
 const confirmandoReemplazo = ref(false);
 const asunto = ref("");
 const cuerpo = ref("");
+const aviso = ref("");
 
 // Adjuntos elegidos: por ahora solo guardamos nombre, ruta y tamaño.
 const adjuntos = ref<Adjunto[]>([]);
@@ -87,6 +98,10 @@ const confirmacion = ref<Confirmacion | null>(null);
 const ocultarDestinatarios = ref(true);
 // Impide entrar dos veces en confirmarYEnviar aunque se pulse varias veces.
 const enviando = ref(false);
+// Marcas para evitar recargas dobles y descartar respuestas atrasadas.
+let versionCarga = 0;
+let ultimaVersionRecarga = -1;
+let recargaPendiente = false;
 
 // Tamaño total de los adjuntos en bytes.
 const tamanoTotalAdjuntos = computed(() =>
@@ -250,16 +265,114 @@ const destinatariosUnicos = computed(() => {
   return [...porClave.values()];
 });
 
-// Carga contactos, grupos y plantillas desde la base de datos.
-onMounted(async () => {
-  try {
-    contactos.value = await invoke<Contacto[]>("listar_contactos");
-    grupos.value = await invoke<Grupo[]>("listar_grupos");
-    plantillas.value = await invoke<Plantilla[]>("listar_plantillas");
-  } catch (e) {
-    error.value = String(e);
+// Recarga contactos, grupos, plantillas y cuentas sin borrar el borrador.
+// Si hay un envío en curso no recarga y lo deja pendiente para el final.
+async function recargarDatosRedactar() {
+  if (enviando.value) {
+    recargaPendiente = true;
+    return;
   }
+  const version = props.versionRecarga;
+  if (version === ultimaVersionRecarga) {
+    return;
+  }
+  ultimaVersionRecarga = version;
+  const solicitud = ++versionCarga;
+  aviso.value = "";
+
+  try {
+    const [contactosCargados, gruposCargados, plantillasCargadas] =
+      await Promise.all([
+        invoke<Contacto[]>("listar_contactos"),
+        invoke<Grupo[]>("listar_grupos"),
+        invoke<Plantilla[]>("listar_plantillas"),
+      ]);
+    if (solicitud !== versionCarga) {
+      return;
+    }
+
+    const avisos: string[] = [];
+
+    // Si la plantilla del borrador desapareció o cambió, se cierra el panel.
+    const resultadoPlantilla = reconciliarPlantillaBorrador(
+      plantillaEnBorrador.value,
+      plantillasCargadas,
+    );
+    if (resultadoPlantilla.estado === "cerrar") {
+      const nombrePlantilla = plantillaEnBorrador.value?.nombre ?? "";
+      plantillaSeleccionadaId.value = "";
+      valoresPlantilla.value = {};
+      confirmandoReemplazo.value = false;
+      plantillaEnBorrador.value = null;
+      avisos.push(
+        resultadoPlantilla.motivo === "eliminada"
+          ? `La plantilla «${nombrePlantilla}» ya no existe y se cerró.`
+          : `La plantilla «${nombrePlantilla}» cambió en Plantillas y se cerró.`,
+      );
+    }
+
+    // Quita chips de grupos eliminados y vuelve a pedir los miembros de los demás.
+    const resultadoGrupos = reconciliarGruposBorrador(
+      destinatarios.value,
+      gruposCargados,
+    );
+    if (resultadoGrupos.gruposEliminados.length > 0) {
+      avisos.push("Se quitaron del borrador grupos que ya no existen.");
+    }
+
+    const miembrosPorGrupo = new Map<number, Contacto[]>();
+    for (const grupoId of resultadoGrupos.gruposConservados) {
+      const miembros = await invoke<Contacto[]>("contactos_de_grupo", {
+        grupoId,
+      });
+      if (solicitud !== versionCarga) {
+        return;
+      }
+      miembrosPorGrupo.set(grupoId, miembros);
+    }
+
+    const miembrosAnteriores = contactosPorGrupo.value;
+    contactos.value = contactosCargados;
+    grupos.value = gruposCargados;
+    plantillas.value = plantillasCargadas;
+    destinatarios.value = resultadoGrupos.destinatarios;
+
+    const mapaFinal = new Map<number, Contacto[]>();
+    for (const destinatario of destinatarios.value) {
+      if (destinatario.tipo === "grupo") {
+        const miembros =
+          miembrosPorGrupo.get(destinatario.grupoId) ??
+          miembrosAnteriores.get(destinatario.grupoId);
+        if (miembros !== undefined) {
+          mapaFinal.set(destinatario.grupoId, miembros);
+        }
+      }
+    }
+    contactosPorGrupo.value = mapaFinal;
+    aviso.value = avisos.join(" ");
+    emit("recargarCuentas");
+  } catch (e) {
+    if (solicitud === versionCarga) {
+      error.value = String(e);
+    }
+  }
+}
+
+// Al montar/activar (KeepAlive) y al cambiar la versión de recarga.
+onMounted(() => {
+  void recargarDatosRedactar();
 });
+
+onActivated(() => {
+  void recargarDatosRedactar();
+});
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    void recargarDatosRedactar();
+  },
+);
 
 // --- Destinatarios ---
 
@@ -364,8 +477,14 @@ function quitarDestinatario(clave: string) {
 // panel sin tocar el asunto ni el cuerpo ya escritos.
 function alSeleccionarPlantilla() {
   error.value = "";
+  aviso.value = "";
   valoresPlantilla.value = {};
   confirmandoReemplazo.value = false;
+  const plantilla =
+    plantillas.value.find(
+      (p) => String(p.id) === plantillaSeleccionadaId.value,
+    ) ?? null;
+  plantillaEnBorrador.value = plantilla ? { ...plantilla } : null;
 }
 
 // Escribe en Asunto y Cuerpo el resultado de reemplazar las variables.
@@ -521,8 +640,10 @@ function limpiarFormulario() {
   grupoSeleccionadoId.value = "";
   emailManual.value = "";
   plantillaSeleccionadaId.value = "";
+  plantillaEnBorrador.value = null;
   valoresPlantilla.value = {};
   confirmandoReemplazo.value = false;
+  aviso.value = "";
   asunto.value = "";
   cuerpo.value = "";
   adjuntos.value = [];
@@ -563,6 +684,10 @@ async function confirmarYEnviar() {
     error.value = String(e);
   } finally {
     enviando.value = false;
+    if (recargaPendiente) {
+      recargaPendiente = false;
+      void recargarDatosRedactar();
+    }
   }
 }
 </script>
@@ -785,6 +910,8 @@ async function confirmarYEnviar() {
           ></textarea>
         </label>
       </template>
+
+      <p v-if="aviso" class="aviso" role="status">{{ aviso }}</p>
 
       <!-- Adjuntos: guardamos la lista de rutas y metadatos elegidos -->
       <div class="campo adjuntos">
@@ -1255,6 +1382,13 @@ textarea {
 .exito {
   margin: 0;
   color: #1f7a3d;
+  font-weight: 600;
+}
+
+.aviso {
+  margin: 0;
+  color: #c27a00;
+  font-size: 0.85rem;
   font-weight: 600;
 }
 

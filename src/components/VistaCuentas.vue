@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Carpeta, Cuenta } from "../types";
 
 // Estructura del componente:
-// - Recibe las cuentas conectadas por props desde App.vue.
-// - Emite "cuentasCambiadas" cuando se agrega o elimina una cuenta para que
-//   el padre recargue la lista con listar_cuentas.
+// - Recibe las cuentas conectadas y la versión de recarga desde App.vue.
+// - Emite "cuentasCambiadas" al entrar, al pulsar de nuevo Cuentas, o al
+//   agregar/eliminar una cuenta para que el padre recargue con listar_cuentas.
 // - Columna del medio: botón para agregar cuenta de Gmail y lista de cuentas.
 // - Panel derecho: cambia según un único estado "modo".
 
 const props = defineProps<{
   cuentas: Cuenta[];
+  versionRecarga: number;
 }>();
 
 // Emits: eventos que este componente lanza hacia arriba (al padre).
@@ -36,6 +37,34 @@ const errorCarpetas = ref("");
 // Cuenta seleccionada actualmente (o null si ya no existe).
 const cuentaSeleccionada = computed(
   () => props.cuentas.find((c) => c.id === cuentaSeleccionadaId.value) ?? null,
+);
+
+// Al entrar o pulsar de nuevo Cuentas, pedimos a App que recargue la lista.
+onMounted(() => {
+  emit("cuentasCambiadas");
+});
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    emit("cuentasCambiadas");
+  },
+);
+
+// Si la cuenta seleccionada desaparece tras recargar, volvemos a "ninguno".
+watch(
+  () => props.cuentas,
+  (cuentas) => {
+    if (
+      cuentaSeleccionadaId.value !== null &&
+      !cuentas.some((cuenta) => cuenta.id === cuentaSeleccionadaId.value)
+    ) {
+      cuentaSeleccionadaId.value = null;
+      modo.value = "ninguno";
+      error.value = "";
+      limpiarCarpetas();
+    }
+  },
 );
 
 // Abre el flujo OAuth de Google en Rust; al terminar, la cuenta queda

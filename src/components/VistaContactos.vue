@@ -1,31 +1,63 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Contacto } from "../types";
 
 // Estructura del componente:
-// - No recibe props ni emite eventos: se comunica directamente con Rust.
+// - Recibe la versión de recarga de App para volver a pedir la lista al entrar
+//   o al pulsar de nuevo Contactos en la barra lateral.
 // - Formulario para agregar contactos y lista de contactos guardados en SQLite.
+
+const props = defineProps<{
+  versionRecarga: number;
+}>();
 
 const nombre = ref("");
 const email = ref("");
 const contactos = ref<Contacto[]>([]);
 const error = ref("");
 
+// Marca de versión local para ignorar respuestas atrasadas.
+let versionCarga = 0;
+
 // invoke llama a "listar_contactos" y recibe el Vec<Contacto> de Rust.
 async function cargarContactos() {
-  contactos.value = await invoke<Contacto[]>("listar_contactos");
+  const solicitud = ++versionCarga;
+  try {
+    const lista = await invoke<Contacto[]>("listar_contactos");
+    if (solicitud !== versionCarga) {
+      return;
+    }
+    contactos.value = lista;
+  } catch (e) {
+    if (solicitud !== versionCarga) {
+      return;
+    }
+    throw e;
+  }
 }
 
-// Se ejecuta al montar el componente para mostrar los contactos existentes.
-onMounted(async () => {
+// Recarga la lista sin tocar lo escrito en el formulario.
+async function recargarContactos() {
+  error.value = "";
   try {
     await cargarContactos();
   } catch (e) {
-    // Si Rust devuelve Err(String), invoke rechaza la promesa con ese texto.
     error.value = String(e);
   }
+}
+
+// Se ejecuta al montar y cada vez que cambia la versión de recarga.
+onMounted(() => {
+  void recargarContactos();
 });
+
+watch(
+  () => props.versionRecarga,
+  () => {
+    void recargarContactos();
+  },
+);
 
 // Agrega un contacto en Rust y luego recarga la lista desde la base de datos.
 async function agregarContacto() {
