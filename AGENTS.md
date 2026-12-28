@@ -134,15 +134,22 @@ src/
                           chips de destinatarios (contacto, grupo o email a mano), plantilla opcional,
                           contador de destinatarios únicos y adjuntos (selector del sistema; guarda rutas y
                           metadatos y las envía al backend al confirmar).
-                          - Al elegir una plantilla NO se toca Asunto ni Cuerpo: aparece el panel "Usar
+                          - Al elegir una plantilla NO se toca Asunto ni Cuerpo y sus campos <input>/
+                            <textarea> se ocultan: en su lugar aparecen dos bloques fijos de solo lectura
+                            (elementos de texto como <div>/<p>/<span>, no controles de formulario, sin foco
+                            ni escritura) con el asunto y el cuerpo de la plantilla, texto atenuado,
+                            white-space: pre-wrap y la etiqueta "Plantilla «nombre»: se rellena con el
+                            formulario de abajo". Los bloques se calculan con computed desde la plantilla y
+                            los valores: las variables con valor se muestran sin llaves y resaltadas, y las
+                            vacías conservan sus llaves tal como se escribieron. Debajo está el panel "Usar
                             plantilla" con una casilla de texto por variable única (detectada en asunto y
                             cuerpo, en orden de aparición; repetidas o con mayúsculas/espacios distintos
                             son una sola). "Insertar en el correo" está deshabilitado hasta que todas las
                             casillas tienen texto; si Asunto o Cuerpo ya tenían texto pide confirmación en
                             pantalla ("Esto reemplazará el asunto y el cuerpo actuales") antes de
                             reemplazar. Tras insertar, Asunto y Cuerpo son texto normal editable y se puede
-                            volver a insertar con otros valores. "Sin plantilla" cierra el panel sin borrar
-                            lo escrito.
+                            volver a insertar con otros valores. "Sin plantilla" cierra el panel, muestra
+                            de nuevo los campos normales y no borra lo ya escrito.
                           - "Enviar" valida en orden: cuenta de origen; 1–100 destinatarios; asunto no vacío;
                             que Asunto y Cuerpo finales no contengan "{{" ni "}}" ("Quedan llaves {{ }} en el
                             asunto o el cuerpo. Usa 'Insertar en el correo' para rellenarlas o bórralas.").

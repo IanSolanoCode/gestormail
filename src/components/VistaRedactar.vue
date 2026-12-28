@@ -32,6 +32,12 @@ interface Confirmacion {
   adjuntos: Adjunto[];
 }
 
+// Trozo de la vista fija de la plantilla: texto normal o valor ya rellenado.
+interface SegmentoPlantilla {
+  texto: string;
+  rellenado: boolean;
+}
+
 // Límite habitual de Gmail: solo avisamos, no bloqueamos el envío.
 const LIMITE_ADJUNTOS = 25 * 1024 * 1024;
 
@@ -149,6 +155,65 @@ const puedeInsertar = computed(
       (variable) => (valoresPlantilla.value[variable] ?? "").trim() !== "",
     ),
 );
+
+// Valores del formulario indexados por el nombre normalizado de la variable.
+const valoresNormalizadosPlantilla = computed(() => {
+  const mapa = new Map<string, string>();
+  for (const [nombre, valor] of Object.entries(valoresPlantilla.value)) {
+    mapa.set(claveVariable(nombre), valor);
+  }
+  return mapa;
+});
+
+// Parte el texto de la plantilla en segmentos: los valores encontrados se
+// marcan como rellenados y las variables vacías se dejan con sus llaves.
+function construirSegmentos(
+  texto: string,
+  valores: Map<string, string>,
+): SegmentoPlantilla[] {
+  const segmentos: SegmentoPlantilla[] = [];
+  const patron = /\{\{([^{}]*)\}\}/g;
+  let ultimo = 0;
+
+  for (const coincidencia of texto.matchAll(patron)) {
+    const indice = coincidencia.index ?? 0;
+    if (indice > ultimo) {
+      segmentos.push({
+        texto: texto.slice(ultimo, indice),
+        rellenado: false,
+      });
+    }
+    const clave = claveVariable(coincidencia[1]);
+    const valor = valores.get(clave);
+    if (valor !== undefined && valor.trim() !== "") {
+      segmentos.push({ texto: valor, rellenado: true });
+    } else {
+      // Variable vacía: se muestra tal como se escribió, con llaves.
+      segmentos.push({ texto: coincidencia[0], rellenado: false });
+    }
+    ultimo = indice + coincidencia[0].length;
+  }
+
+  if (ultimo < texto.length) {
+    segmentos.push({ texto: texto.slice(ultimo), rellenado: false });
+  }
+  return segmentos;
+}
+
+// Bloques fijos de asunto y cuerpo recalculados con los valores del formulario.
+const segmentosAsuntoPlantilla = computed(() => {
+  const plantilla = plantillaSeleccionada.value;
+  return plantilla
+    ? construirSegmentos(plantilla.asunto, valoresNormalizadosPlantilla.value)
+    : [];
+});
+
+const segmentosCuerpoPlantilla = computed(() => {
+  const plantilla = plantillaSeleccionada.value;
+  return plantilla
+    ? construirSegmentos(plantilla.cuerpo, valoresNormalizadosPlantilla.value)
+    : [];
+});
 
 // Cuenta de origen seleccionada en el select "Desde".
 const cuentaOrigen = computed(
@@ -622,82 +687,104 @@ async function confirmarYEnviar() {
         </select>
       </label>
 
-      <!-- Panel "Usar plantilla": una casilla por variable única -->
-      <div v-if="plantillaSeleccionada" class="panel-plantilla">
-        <h3>Usar plantilla</h3>
-        <p v-if="variablesPlantilla.length === 0" class="sin-variables">
-          Esta plantilla no tiene variables.
-        </p>
-        <div v-else class="variables-plantilla">
-          <label
-            v-for="variable in variablesPlantilla"
-            :key="variable"
-            class="campo"
-          >
-            {{ variable }}
-            <input
-              v-model="valoresPlantilla[variable]"
-              type="text"
-              :placeholder="variable"
-              :disabled="enviando || confirmandoReemplazo"
-            />
-          </label>
+      <!-- Con plantilla: texto fijo (no son inputs) y formulario de variables -->
+      <template v-if="plantillaSeleccionada">
+        <div class="plantilla-fija">
+          <p class="etiqueta-plantilla">
+            Plantilla «{{ plantillaSeleccionada.nombre }}»: se rellena con el
+            formulario de abajo
+          </p>
+
+          <div class="bloque-fijo">
+            <span class="bloque-etiqueta">Asunto</span>
+            <p class="bloque-texto"><template v-for="(segmento, indice) in segmentosAsuntoPlantilla" :key="indice"><span :class="{ 'valor-rellenado': segmento.rellenado }">{{ segmento.texto }}</span></template></p>
+          </div>
+
+          <div class="bloque-fijo">
+            <span class="bloque-etiqueta">Cuerpo</span>
+            <p class="bloque-texto"><template v-for="(segmento, indice) in segmentosCuerpoPlantilla" :key="indice"><span :class="{ 'valor-rellenado': segmento.rellenado }">{{ segmento.texto }}</span></template></p>
+          </div>
         </div>
 
-        <div class="acciones">
-          <button
-            type="button"
-            class="btn-insertar"
-            :disabled="!puedeInsertar || enviando || confirmandoReemplazo"
-            @click="insertarEnCorreo"
-          >
-            Insertar en el correo
-          </button>
-        </div>
+        <!-- Panel "Usar plantilla": una casilla por variable única -->
+        <div class="panel-plantilla">
+          <h3>Usar plantilla</h3>
+          <p v-if="variablesPlantilla.length === 0" class="sin-variables">
+            Esta plantilla no tiene variables.
+          </p>
+          <div v-else class="variables-plantilla">
+            <label
+              v-for="variable in variablesPlantilla"
+              :key="variable"
+              class="campo"
+            >
+              {{ variable }}
+              <input
+                v-model="valoresPlantilla[variable]"
+                type="text"
+                :placeholder="variable"
+                :disabled="enviando || confirmandoReemplazo"
+              />
+            </label>
+          </div>
 
-        <div v-if="confirmandoReemplazo" class="confirmacion-reemplazo">
-          <p>Esto reemplazará el asunto y el cuerpo actuales</p>
           <div class="acciones">
             <button
               type="button"
-              class="btn-confirmar"
-              :disabled="enviando"
-              @click="confirmarReemplazo"
+              class="btn-insertar"
+              :disabled="!puedeInsertar || enviando || confirmandoReemplazo"
+              @click="insertarEnCorreo"
             >
-              Reemplazar
-            </button>
-            <button
-              type="button"
-              class="btn-volver"
-              :disabled="enviando"
-              @click="cancelarReemplazo"
-            >
-              Cancelar
+              Insertar en el correo
             </button>
           </div>
+
+          <div v-if="confirmandoReemplazo" class="confirmacion-reemplazo">
+            <p>Esto reemplazará el asunto y el cuerpo actuales</p>
+            <div class="acciones">
+              <button
+                type="button"
+                class="btn-confirmar"
+                :disabled="enviando"
+                @click="confirmarReemplazo"
+              >
+                Reemplazar
+              </button>
+              <button
+                type="button"
+                class="btn-volver"
+                :disabled="enviando"
+                @click="cancelarReemplazo"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      </template>
 
-      <!-- Asunto y cuerpo editables a mano -->
-      <label class="campo">
-        Asunto
-        <input
-          v-model="asunto"
-          type="text"
-          placeholder="Asunto del correo"
-          :disabled="enviando"
-        />
-      </label>
+      <!-- Sin plantilla: Asunto y Cuerpo normales, editables -->
+      <template v-else>
+        <label class="campo">
+          Asunto
+          <input
+            v-model="asunto"
+            type="text"
+            placeholder="Asunto del correo"
+            :disabled="enviando"
+          />
+        </label>
 
-      <label class="campo">
-        Cuerpo
-        <textarea
-          v-model="cuerpo"
-          rows="8"
-          placeholder="Escribe el cuerpo del correo"
-          :disabled="enviando"
-        ></textarea>
-      </label>
+        <label class="campo">
+          Cuerpo
+          <textarea
+            v-model="cuerpo"
+            rows="8"
+            placeholder="Escribe el cuerpo del correo"
+            :disabled="enviando"
+          ></textarea>
+        </label>
+      </template>
 
       <!-- Adjuntos: guardamos la lista de rutas y metadatos elegidos -->
       <div class="campo adjuntos">
@@ -1018,6 +1105,47 @@ textarea {
 .lista-destinatarios {
   margin: 0.25rem 0 0;
   padding-left: 1.25rem;
+}
+
+.plantilla-fija {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+  border: 1px dashed #c0c0c0;
+  border-radius: 6px;
+}
+
+.etiqueta-plantilla {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.bloque-fijo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.bloque-etiqueta {
+  font-size: 0.8rem;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.bloque-texto {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  opacity: 0.78;
+}
+
+.valor-rellenado {
+  color: #1f7a3d;
+  font-weight: 600;
 }
 
 .panel-plantilla {
