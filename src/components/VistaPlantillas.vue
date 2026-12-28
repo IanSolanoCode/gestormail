@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Plantilla } from "../types";
-import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
+import { llavesSinResolver, quitarLlaves } from "../utils/marcadores";
 
 // Estructura del componente:
 // - No recibe props ni emite eventos: habla directamente con Rust.
@@ -26,30 +26,14 @@ const error = ref("");
 // Confirmación de borrado dentro de la propia pantalla (sin confirm()).
 const confirmandoEliminar = ref(false);
 
-// Valores escritos por el usuario para cada marcador de la sección "Probar la plantilla".
-const valores = ref<Record<string, string>>({});
-
 // Textos de ejemplo para los placeholders. Van en el script para no dejar
 // llaves dobles literales dentro del template.
 const placeholderAsunto = "Asunto con {{ campo }}";
 const placeholderCuerpo = "Cuerpo con {{ campo }}";
 
-// Marcadores únicos detectados en el asunto y el cuerpo, en orden de aparición.
-const marcadores = computed(() => {
-  const todos = new Set<string>([
-    ...extraerMarcadores(asunto.value),
-    ...extraerMarcadores(cuerpo.value),
-  ]);
-  return [...todos];
-});
-
-// Vista previa: asunto y cuerpo con los marcadores ya rellenados.
-const asuntoRellenado = computed(() =>
-  rellenarMarcadores(asunto.value, valores.value),
-);
-const cuerpoRellenado = computed(() =>
-  rellenarMarcadores(cuerpo.value, valores.value),
-);
+// Vista previa "Así se verá en Redactar": asunto y cuerpo sin las llaves.
+const asuntoVistaPrevia = computed(() => quitarLlaves(asunto.value));
+const cuerpoVistaPrevia = computed(() => quitarLlaves(cuerpo.value));
 
 // Carga la lista de plantillas desde la base de datos (ordenada por nombre).
 async function cargarPlantillas() {
@@ -78,7 +62,6 @@ function nuevaPlantilla() {
   nombre.value = "";
   asunto.value = "";
   cuerpo.value = "";
-  valores.value = {};
   confirmandoEliminar.value = false;
   error.value = "";
   modo.value = "editar";
@@ -88,7 +71,6 @@ function nuevaPlantilla() {
 function seleccionarPlantilla(plantilla: Plantilla) {
   plantillaSeleccionadaId.value = plantilla.id;
   cargarEnFormulario(plantilla);
-  valores.value = {};
   confirmandoEliminar.value = false;
   error.value = "";
   modo.value = "ver";
@@ -128,6 +110,11 @@ function cancelarEdicion() {
 // Si todo va bien, pasa a modo "ver".
 async function guardarPlantilla() {
   error.value = "";
+
+  if (llavesSinResolver(asunto.value) || llavesSinResolver(cuerpo.value)) {
+    error.value = "Hay llaves {{ }} sin cerrar";
+    return;
+  }
 
   try {
     if (plantillaSeleccionadaId.value === null) {
@@ -170,7 +157,6 @@ async function eliminarPlantilla() {
     nombre.value = "";
     asunto.value = "";
     cuerpo.value = "";
-    valores.value = {};
     confirmandoEliminar.value = false;
     modo.value = "ninguno";
     await cargarPlantillas();
@@ -253,36 +239,17 @@ async function eliminarPlantilla() {
           </button>
         </div>
 
-        <!-- "Probar la plantilla" solo en modo "ver" y si hay marcadores -->
-        <template v-if="marcadores.length">
-          <hr class="separador" />
+        <!-- Vista previa de cómo llegará al campo de Redactar, sin las llaves -->
+        <hr class="separador" />
 
-          <h3>Probar la plantilla</h3>
-          <p class="ayuda">
-            Rellena los campos para ver cómo quedarían el asunto y el cuerpo.
-            Los marcadores tienen la forma <code v-pre>{{ campo }}</code>.
+        <h3>Así se verá en Redactar</h3>
+        <div class="vista-previa">
+          <p class="previa-campo">
+            <strong>Asunto:</strong> {{ asuntoVistaPrevia }}
           </p>
-
-          <div class="marcadores">
-            <label v-for="marcador in marcadores" :key="marcador">
-              {{ marcador }}
-              <input
-                v-model="valores[marcador]"
-                type="text"
-                :placeholder="marcador"
-              />
-            </label>
-          </div>
-
-          <div class="vista-previa">
-            <h4>Vista previa</h4>
-            <p class="previa-campo">
-              <strong>Asunto:</strong> {{ asuntoRellenado }}
-            </p>
-            <p class="previa-campo"><strong>Cuerpo:</strong></p>
-            <pre class="previa-cuerpo">{{ cuerpoRellenado }}</pre>
-          </div>
-        </template>
+          <p class="previa-campo"><strong>Cuerpo:</strong></p>
+          <pre class="previa-cuerpo">{{ cuerpoVistaPrevia }}</pre>
+        </div>
       </template>
 
       <!-- Modo "editar": formulario para crear o actualizar -->
@@ -301,6 +268,12 @@ async function eliminarPlantilla() {
               required
             />
           </label>
+
+          <p class="ayuda-editor" v-pre>
+            Escribe {{texto}} donde quieras marcar una parte para cambiarla al
+            usar la plantilla. Al usarla, las llaves desaparecen y queda el
+            texto.
+          </p>
 
           <label>
             Asunto
@@ -451,8 +424,7 @@ button {
   gap: 0.75rem;
 }
 
-.editor label,
-.marcadores label {
+.editor label {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -460,8 +432,7 @@ button {
 }
 
 .editor input,
-.editor textarea,
-.marcadores input {
+.editor textarea {
   padding: 0.5rem 0.75rem;
   border: 1px solid #c0c0c0;
   border-radius: 6px;
@@ -469,6 +440,12 @@ button {
   color: inherit;
   background-color: transparent;
   resize: vertical;
+}
+
+.ayuda-editor {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.75;
 }
 
 .confirmacion {
@@ -491,27 +468,6 @@ button {
   border: none;
   border-top: 1px solid #d0d0d0;
   margin: 1.25rem 0;
-}
-
-.ayuda {
-  margin: 0 0 0.75rem;
-  font-size: 0.85rem;
-  opacity: 0.75;
-}
-
-.ayuda code {
-  font-size: 0.85em;
-}
-
-.marcadores {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.marcadores label {
-  flex: 1 1 180px;
 }
 
 .vista-previa {

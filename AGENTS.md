@@ -4,13 +4,13 @@ Este archivo resume lo que hay que saber antes de tocar **Gestormail**. Está ba
 
 ## Qué es Gestormail
 
-Gestormail es un **cliente de correo de escritorio** (Tauri 2 + Vue 3 + TypeScript) pensado para **unificar varias cuentas** (Gmail, Microsoft, Yahoo), con **plantillas de correo con marcadores `{{campo}}`** y **contactos organizados en grupos**.
+Gestormail es un **cliente de correo de escritorio** (Tauri 2 + Vue 3 + TypeScript) pensado para **unificar varias cuentas** (Gmail, Microsoft, Yahoo), con **plantillas de correo donde el texto entre `{{ }}` se edita al usarlas** y **contactos organizados en grupos**.
 
 Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El envío real por SMTP ya está conectado: el botón Enviar de Redactar valida los campos finales (marcadores pendientes y llaves vacías), muestra una confirmación en pantalla con opción CCO y llama a `enviar_correo`; el borrador solo se limpia si Gmail acepta el envío. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El envío real por SMTP ya está conectado: el botón Enviar de Redactar valida los campos finales (sin llaves `{{`/`}}` sin cerrar), muestra una confirmación en pantalla con asunto, cuerpo, opción CCO y llama a `enviar_correo`; el borrador solo se limpia si Gmail acepta el envío. En las plantillas, lo escrito entre `{{ }}` pasa como texto editable a Asunto y Cuerpo al elegirla en Redactar. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -61,9 +61,10 @@ src/
                           rutaImap, tipo), EstadoCarpeta (rutaImap, total, noLeidos), PaginaCorreos (correos,
                           total, hayMas); tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
                           "redactar" | "cuentas" | "ajustes").
-  utils/marcadores.ts     Funciones puras extraerMarcadores, rellenarMarcadores, marcadoresPendientes
-                          y tieneLlavesVacias. Sus pruebas (Vitest, npm test) están en
-                          utils/marcadores.test.ts (solo funciones puras, sin montar componentes).
+  utils/marcadores.ts     Funciones puras quitarLlaves (reemplaza cada {{ ... }} por su contenido
+                          recortado; {{}} y {{ }} desaparecen) y llavesSinResolver (true si quedan
+                          {{ o }} sueltos o sin pareja, incluidas llaves anidadas). Sus 13 pruebas
+                          (Vitest, npm test) están en utils/marcadores.test.ts (sin montar componentes).
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -118,19 +119,26 @@ src/
                           Emits: actualizar, actualizarMarcarLeido.
     VistaContactos.vue    Formulario y lista de contactos (agregar_contacto, listar_contactos).
     VistaGrupos.vue       Dos paneles: grupos (crear/listar) y contactos del grupo (agregar/quitar).
-    VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas
-                          y sección "Probar la plantilla" con marcadores y vista previa.
+    VistaPlantillas.vue   Dos paneles con modos "ninguno" | "ver" | "editar"; CRUD de plantillas.
+                          En "ver" muestra "Así se verá en Redactar": asunto y cuerpo con quitarLlaves,
+                          sin inputs. En el editor una ayuda con v-pre explica que {{texto}} marca la parte
+                          a cambiar y, al guardar, si llavesSinResolver detecta llaves sin cerrar en asunto
+                          o cuerpo muestra "Hay llaves {{ }} sin cerrar" y no guarda.
     VistaRedactar.vue     Redacción: Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
-                          chips de destinatarios (contacto, grupo o email a mano), plantilla con marcadores,
+                          chips de destinatarios (contacto, grupo o email a mano), plantilla opcional,
                           contador de destinatarios únicos y adjuntos (selector del sistema; guarda rutas y
                           metadatos y las envía al backend al confirmar).
+                          - Al elegir una plantilla, Asunto y Cuerpo se copian con quitarLlaves (el texto
+                            entre {{ }} queda sin llaves, con espacios recortados); "Sin plantilla" limpia
+                            ambos campos. No hay casillas por campo, valores ni asuntoBase/cuerpoBase; el
+                            usuario edita Asunto y Cuerpo directamente.
                           - "Enviar" valida en orden: cuenta de origen; 1–100 destinatarios; asunto no vacío;
-                            marcadores pendientes en asunto/cuerpo FINALES ("Campos sin rellenar: ...") y
-                            llaves vacías {{ }} ("Hay llaves {{ }} sin nombre de campo. Edita la plantilla en
-                            Plantillas o corrige el texto."). Al primer fallo muestra el error y no avanza.
+                            llavesSinResolver en asunto/cuerpo ("Hay llaves {{ }} sin cerrar en el asunto o el
+                            cuerpo. Quítalas antes de enviar."). Al primer fallo muestra el error y no avanza.
                             Nunca incluye el contenido del correo en el error.
                           - Si pasa, muestra un panel de confirmación en pantalla (sin confirm()): Desde,
-                            número de destinatarios con desplegable, asunto, número y tamaño de adjuntos,
+                            número de destinatarios con desplegable, ASUNTO y CUERPO completos (el cuerpo en
+                            un recuadro con scroll y saltos de línea respetados), número y tamaño de adjuntos,
                             casilla "Ocultar destinatarios entre sí (CCO)" activada por defecto si hay más
                             de uno (ayuda: cada persona no ve las direcciones de las demás; tú recibes copia)
                             y botones "Confirmar y enviar"/"Volver a editar". Usa <div> y no mete <details>
@@ -319,11 +327,11 @@ Desde la raíz del proyecto:
 - Structs de Rust que se envían a Vue llevan `#[derive(Serialize)]`. Si tienen campos compuestos, usar `#[serde(rename_all = "camelCase")]` (como `Grupo.total_contactos` → `totalContactos`); las interfaces de `types.ts` deben coincidir.
 - Todo comando nuevo debe importarse y registrarse en `tauri::generate_handler![...]` en `src-tauri/src/lib.rs`.
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
-- `templates` de plantillas: los marcadores `{{campo}}` se guardan como texto plano y se procesan solo en el frontend con `src/utils/marcadores.ts`.
+- `templates` de plantillas: se guardan como texto plano con `{{texto}}`; al usarlas en Redactar, `quitarLlaves` de `src/utils/marcadores.ts` deja el texto interno (recortado) y el usuario lo edita como texto normal. `llavesSinResolver` impide guardar o enviar llaves sin cerrar.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` como dependencia de desarrollo para pruebas de funciones puras (sin @vue/test-utils ni jsdom). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
-- El envío valida el asunto y el cuerpo FINALES (los campos editables que se mandan), no el texto base de la plantilla: así también detecta marcadores que el usuario dejó en el texto o volvió a escribir a mano.
+- El envío valida el asunto y el cuerpo FINALES (los campos editables que se mandan), no el texto base de la plantilla: así también detecta llaves sin cerrar que el usuario dejó o volvió a escribir a mano.
 
 ## Reglas para el asistente
 

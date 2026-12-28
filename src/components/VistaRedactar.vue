@@ -3,12 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
-import {
-  extraerMarcadores,
-  marcadoresPendientes,
-  rellenarMarcadores,
-  tieneLlavesVacias,
-} from "../utils/marcadores";
+import { llavesSinResolver, quitarLlaves } from "../utils/marcadores";
 
 // Estructura del componente:
 // - Recibe por props las cuentas conectadas (para el select "Desde").
@@ -71,11 +66,6 @@ const grupoSeleccionadoId = ref("");
 const emailManual = ref("");
 
 const plantillaSeleccionadaId = ref("");
-// Texto original de la plantilla elegida, para poder volver a rellenar los
-// campos cada vez que cambian los valores de los marcadores.
-const asuntoBase = ref<string | null>(null);
-const cuerpoBase = ref<string | null>(null);
-const valores = ref<Record<string, string>>({});
 const asunto = ref("");
 const cuerpo = ref("");
 
@@ -146,19 +136,6 @@ const destinatariosUnicos = computed(() => {
   }
 
   return [...porClave.values()];
-});
-
-// Marcadores de la plantilla elegida (se leen del texto base, no de los
-// campos ya rellenados).
-const marcadores = computed(() => {
-  if (asuntoBase.value === null) {
-    return [];
-  }
-  const todos = new Set<string>([
-    ...extraerMarcadores(asuntoBase.value),
-    ...extraerMarcadores(cuerpoBase.value ?? ""),
-  ]);
-  return [...todos];
 });
 
 // Carga contactos, grupos y plantillas desde la base de datos.
@@ -271,46 +248,24 @@ function quitarDestinatario(clave: string) {
 
 // --- Plantilla ---
 
-// Aplica la plantilla elegida: copia asunto y cuerpo, reinicia los valores
-// de los marcadores y vuelve a rellenar los campos.
+// Copia la plantilla elegida a Asunto y Cuerpo sin las llaves; el texto
+// resultante se edita después como cualquier otro texto.
 function alSeleccionarPlantilla() {
   error.value = "";
-  valores.value = {};
 
   const plantilla = plantillas.value.find(
     (p) => String(p.id) === plantillaSeleccionadaId.value,
   );
 
   if (!plantilla) {
-    // "Sin plantilla": limpiamos los campos y los marcadores.
-    asuntoBase.value = null;
-    cuerpoBase.value = null;
+    // "Sin plantilla": limpiamos ambos campos.
     asunto.value = "";
     cuerpo.value = "";
     return;
   }
 
-  asuntoBase.value = plantilla.asunto;
-  cuerpoBase.value = plantilla.cuerpo;
-  actualizarCamposDesdeMarcadores();
-}
-
-// Rellena asunto y cuerpo a partir del texto base de la plantilla y de los
-// valores actuales de los marcadores.
-function actualizarCamposDesdeMarcadores() {
-  if (asuntoBase.value === null) {
-    return;
-  }
-  asunto.value = rellenarMarcadores(asuntoBase.value, valores.value);
-  cuerpo.value = rellenarMarcadores(cuerpoBase.value ?? "", valores.value);
-}
-
-// Al escribir en el input de un marcador guardamos su valor y actualizamos
-// asunto y cuerpo en el mismo paso.
-function alEscribirMarcador(marcador: string, evento: Event) {
-  const input = evento.target as HTMLInputElement;
-  valores.value[marcador] = input.value;
-  actualizarCamposDesdeMarcadores();
+  asunto.value = quitarLlaves(plantilla.asunto);
+  cuerpo.value = quitarLlaves(plantilla.cuerpo);
 }
 
 // --- Adjuntos ---
@@ -392,20 +347,10 @@ function enviar() {
     return;
   }
 
-  // Se validan los textos finales de los campos, no la plantilla original.
-  const pendientes = [
-    ...marcadoresPendientes(asunto.value),
-    ...marcadoresPendientes(cuerpo.value),
-  ].filter((nombre, indice, lista) => lista.indexOf(nombre) === indice);
-
-  if (pendientes.length > 0) {
-    error.value = `Campos sin rellenar: ${pendientes.join(", ")}`;
-    return;
-  }
-
-  if (tieneLlavesVacias(asunto.value) || tieneLlavesVacias(cuerpo.value)) {
+  // No se envía si quedan llaves dobles sin cerrar en los textos finales.
+  if (llavesSinResolver(asunto.value) || llavesSinResolver(cuerpo.value)) {
     error.value =
-      "Hay llaves {{ }} sin nombre de campo. Edita la plantilla en Plantillas o corrige el texto.";
+      "Hay llaves {{ }} sin cerrar en el asunto o el cuerpo. Quítalas antes de enviar.";
     return;
   }
 
@@ -437,9 +382,6 @@ function limpiarFormulario() {
   grupoSeleccionadoId.value = "";
   emailManual.value = "";
   plantillaSeleccionadaId.value = "";
-  asuntoBase.value = null;
-  cuerpoBase.value = null;
-  valores.value = {};
   asunto.value = "";
   cuerpo.value = "";
   adjuntos.value = [];
@@ -604,20 +546,6 @@ async function confirmarYEnviar() {
         </select>
       </label>
 
-      <!-- Inputs para cada marcador de la plantilla elegida -->
-      <div v-if="marcadores.length" class="marcadores">
-        <label v-for="marcador in marcadores" :key="marcador" class="campo">
-          {{ marcador }}
-          <input
-            :value="valores[marcador] ?? ''"
-            type="text"
-            :placeholder="marcador"
-            :disabled="enviando"
-            @input="alEscribirMarcador(marcador, $event)"
-          />
-        </label>
-      </div>
-
       <!-- Asunto y cuerpo editables a mano -->
       <label class="campo">
         Asunto
@@ -741,6 +669,10 @@ async function confirmarYEnviar() {
         </p>
 
         <p><strong>Asunto:</strong> {{ confirmacion.asunto }}</p>
+        <div class="confirmacion-cuerpo">
+          <p><strong>Cuerpo:</strong></p>
+          <pre class="confirmacion-cuerpo-texto">{{ confirmacion.cuerpo }}</pre>
+        </div>
         <p>
           <strong>Adjuntos:</strong>
           {{ confirmacion.adjuntos.length }} ·
@@ -956,16 +888,6 @@ textarea {
   padding-left: 1.25rem;
 }
 
-.marcadores {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.marcadores .campo {
-  flex: 1 1 180px;
-}
-
 .acciones {
   display: flex;
   gap: 0.5rem;
@@ -1049,6 +971,25 @@ textarea {
 .ayuda-ocultar {
   font-size: 0.8rem;
   opacity: 0.75;
+}
+
+.confirmacion-cuerpo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.confirmacion-cuerpo-texto {
+  max-height: 220px;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow-y: auto;
+  border: 1px solid #c0c0c0;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.5;
 }
 
 .lista-emails {

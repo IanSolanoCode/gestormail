@@ -1,69 +1,76 @@
 import { describe, expect, it } from "vitest";
-import { marcadoresPendientes, tieneLlavesVacias } from "./marcadores";
+import { llavesSinResolver, quitarLlaves } from "./marcadores";
 
-describe("marcadoresPendientes", () => {
-  it("devuelve una lista vacía si el texto no tiene marcadores", () => {
-    expect(marcadoresPendientes("Hola, este texto no tiene campos.")).toEqual(
-      [],
+describe("quitarLlaves", () => {
+  it("deja igual un texto sin llaves", () => {
+    expect(quitarLlaves("Hola, este texto no tiene llaves.")).toBe(
+      "Hola, este texto no tiene llaves.",
     );
   });
 
-  it("detecta un marcador sin espacios", () => {
-    expect(marcadoresPendientes("Hola {{nombre}}")).toEqual(["nombre"]);
+  it("quita las llaves de {{Ana}}", () => {
+    expect(quitarLlaves("Hola {{Ana}}, ¿qué tal?")).toBe(
+      "Hola Ana, ¿qué tal?",
+    );
   });
 
-  it("detecta un marcador con espacios", () => {
-    expect(marcadoresPendientes("Hola {{ nombre }}")).toEqual(["nombre"]);
+  it("recorta los espacios de {{ Ana }}", () => {
+    expect(quitarLlaves("Hola {{ Ana }}")).toBe("Hola Ana");
   });
 
-  it("tolera dos espacios dentro de las llaves", () => {
-    expect(marcadoresPendientes("Te toca {{  caminar  }} hoy")).toEqual([
-      "caminar",
-    ]);
+  it("recorta dos espacios dentro de las llaves", () => {
+    expect(quitarLlaves("Te toca {{  caminar  }} hoy")).toBe(
+      "Te toca caminar hoy",
+    );
   });
 
-  it("devuelve una sola vez un marcador repetido", () => {
+  it("resuelve varias llaves en la misma línea", () => {
     expect(
-      marcadoresPendientes("{{nombre}} y de nuevo {{ nombre }}"),
-    ).toEqual(["nombre"]);
+      quitarLlaves("Hola {{Ana}}, su proceso de {{ caminar }} terminó"),
+    ).toBe("Hola Ana, su proceso de caminar terminó");
   });
 
-  it("acepta tildes y guion bajo en los nombres", () => {
-    expect(marcadoresPendientes("{{año}} de {{nombre_cliente}}")).toEqual([
-      "año",
-      "nombre_cliente",
-    ]);
+  it("mantiene la misma palabra repetida", () => {
+    expect(quitarLlaves("{{Ana}} y de nuevo {{ Ana }}")).toBe(
+      "Ana y de nuevo Ana",
+    );
   });
 
-  it("devuelve una lista vacía en un texto ya rellenado", () => {
+  it("hace desaparecer {{}} y {{ }}", () => {
+    expect(quitarLlaves("{{}} y {{ }}")).toBe(" y ");
+    expect(quitarLlaves("Hola{{}}mundo")).toBe("Holamundo");
+  });
+
+  it("conserva tildes y guion bajo", () => {
+    expect(quitarLlaves("El {{año}} de {{nombre_cliente}}")).toBe(
+      "El año de nombre_cliente",
+    );
+  });
+
+  it("respeta los saltos de línea del texto", () => {
     expect(
-      marcadoresPendientes("Hola Ana, tu pedido de 2026 ya está listo."),
-    ).toEqual([]);
-  });
-
-  it("ignora las llaves vacías {{}} y {{ }}", () => {
-    expect(marcadoresPendientes("{{}} y {{ }}")).toEqual([]);
-  });
-
-  it("no devuelve marcador en una plantilla con llaves vacías", () => {
-    expect(
-      marcadoresPendientes("su proceso de {{ }} fue rechazado"),
-    ).toEqual([]);
+      quitarLlaves("Hola {{Ana}},\n\nTu proceso de {{ caminar }}\nha terminado."),
+    ).toBe("Hola Ana,\n\nTu proceso de caminar\nha terminado.");
   });
 });
 
-describe("tieneLlavesVacias", () => {
-  it("devuelve false si no hay llaves vacías", () => {
-    expect(tieneLlavesVacias("Hola {{nombre}}")).toBe(false);
-    expect(tieneLlavesVacias("Texto sin llaves")).toBe(false);
+describe("llavesSinResolver", () => {
+  it("devuelve false con llaves bien cerradas después de quitarLlaves", () => {
+    const texto = quitarLlaves("Hola {{Ana}}, su proceso de {{ caminar }}");
+    expect(texto).toBe("Hola Ana, su proceso de caminar");
+    expect(llavesSinResolver(texto)).toBe(false);
+    expect(llavesSinResolver("Hola {{Ana}}")).toBe(false);
   });
 
-  it("detecta {{}} y {{ }}", () => {
-    expect(tieneLlavesVacias("Hola {{}}")).toBe(true);
-    expect(tieneLlavesVacias("Hola {{ }}")).toBe(true);
+  it("detecta una llave de apertura sin cerrar", () => {
+    expect(llavesSinResolver("{{Ana")).toBe(true);
   });
 
-  it("detecta llaves vacías en una plantilla", () => {
-    expect(tieneLlavesVacias("su proceso de {{ }} fue rechazado")).toBe(true);
+  it("detecta una llave de cierre suelta", () => {
+    expect(llavesSinResolver("Ana}}")).toBe(true);
+  });
+
+  it("detecta llaves anidadas", () => {
+    expect(llavesSinResolver("{{a {{b}} c}}")).toBe(true);
   });
 });
