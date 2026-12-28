@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { Plantilla } from "../types";
-import { llavesSinResolver, quitarLlaves } from "../utils/marcadores";
+import { extraerVariables, llavesInvalidas } from "../utils/marcadores";
 
 // Estructura del componente:
 // - No recibe props ni emite eventos: habla directamente con Rust.
@@ -31,9 +31,30 @@ const confirmandoEliminar = ref(false);
 const placeholderAsunto = "Asunto con {{ campo }}";
 const placeholderCuerpo = "Cuerpo con {{ campo }}";
 
-// Vista previa "Así se verá en Redactar": asunto y cuerpo sin las llaves.
-const asuntoVistaPrevia = computed(() => quitarLlaves(asunto.value));
-const cuerpoVistaPrevia = computed(() => quitarLlaves(cuerpo.value));
+// Variables únicas detectadas en asunto y cuerpo, en orden de aparición.
+const variablesVistaPrevia = computed(() => {
+  const resultado: string[] = [];
+  const vistas = new Set<string>();
+  const nombres = [
+    ...extraerVariables(asunto.value),
+    ...extraerVariables(cuerpo.value),
+  ];
+  for (const nombre of nombres) {
+    const clave = nombre.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!vistas.has(clave)) {
+      vistas.add(clave);
+      resultado.push(nombre);
+    }
+  }
+  return resultado;
+});
+
+// Marca en la lista las plantillas guardadas que tienen llaves inválidas.
+function tieneLlavesInvalidas(plantilla: Plantilla): boolean {
+  return (
+    llavesInvalidas(plantilla.asunto) || llavesInvalidas(plantilla.cuerpo)
+  );
+}
 
 // Carga la lista de plantillas desde la base de datos (ordenada por nombre).
 async function cargarPlantillas() {
@@ -111,8 +132,9 @@ function cancelarEdicion() {
 async function guardarPlantilla() {
   error.value = "";
 
-  if (llavesSinResolver(asunto.value) || llavesSinResolver(cuerpo.value)) {
-    error.value = "Hay llaves {{ }} sin cerrar";
+  if (llavesInvalidas(asunto.value) || llavesInvalidas(cuerpo.value)) {
+    error.value =
+      "Hay llaves {{ }} vacías o sin cerrar. Pon un nombre dentro de cada par de llaves, por ejemplo {{nombre}}.";
     return;
   }
 
@@ -186,7 +208,13 @@ async function eliminarPlantilla() {
           :class="{ seleccionada: plantilla.id === plantillaSeleccionadaId }"
           @click="seleccionarPlantilla(plantilla)"
         >
-          {{ plantilla.nombre }}
+          <span>{{ plantilla.nombre }}</span>
+          <span
+            v-if="tieneLlavesInvalidas(plantilla)"
+            class="aviso-llaves"
+          >
+            Revisar llaves
+          </span>
         </li>
       </ul>
       <p v-else class="vacio">Todavía no hay plantillas.</p>
@@ -239,16 +267,17 @@ async function eliminarPlantilla() {
           </button>
         </div>
 
-        <!-- Vista previa de cómo llegará al campo de Redactar, sin las llaves -->
+        <!-- Variables que se pedirán al usar la plantilla en Redactar -->
         <hr class="separador" />
 
-        <h3>Así se verá en Redactar</h3>
+        <h3>Variables de esta plantilla</h3>
         <div class="vista-previa">
-          <p class="previa-campo">
-            <strong>Asunto:</strong> {{ asuntoVistaPrevia }}
-          </p>
-          <p class="previa-campo"><strong>Cuerpo:</strong></p>
-          <pre class="previa-cuerpo">{{ cuerpoVistaPrevia }}</pre>
+          <ul v-if="variablesVistaPrevia.length" class="lista-variables">
+            <li v-for="variable in variablesVistaPrevia" :key="variable">
+              {{ variable }}
+            </li>
+          </ul>
+          <p v-else class="sin-variables">Esta plantilla no tiene variables</p>
         </div>
       </template>
 
@@ -270,9 +299,8 @@ async function eliminarPlantilla() {
           </label>
 
           <p class="ayuda-editor" v-pre>
-            Escribe {{texto}} donde quieras marcar una parte para cambiarla al
-            usar la plantilla. Al usarla, las llaves desaparecen y queda el
-            texto.
+            Escribe {{nombre}} donde quieras un espacio para rellenar al usar la
+            plantilla.
           </p>
 
           <label>
@@ -391,9 +419,23 @@ button {
 }
 
 .plantilla {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
   padding: 0.55rem 0.75rem;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.aviso-llaves {
+  padding: 0.1rem 0.4rem;
+  border: 1px solid #c27a00;
+  border-radius: 999px;
+  color: #c27a00;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .plantilla:hover {
@@ -476,15 +518,15 @@ button {
   border-radius: 6px;
 }
 
-.previa-campo {
-  margin: 0 0 0.5rem;
+.lista-variables {
+  margin: 0;
+  padding-left: 1.25rem;
+  line-height: 1.6;
 }
 
-.previa-cuerpo {
+.sin-variables {
   margin: 0;
-  white-space: pre-wrap;
-  font: inherit;
-  line-height: 1.6;
+  opacity: 0.75;
 }
 
 .error {

@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
-import { llavesSinResolver, quitarLlaves } from "../utils/marcadores";
+import { extraerVariables, reemplazarVariables } from "../utils/marcadores";
 
 // Estructura del componente:
 // - Recibe por props las cuentas conectadas (para el select "Desde").
@@ -66,6 +66,9 @@ const grupoSeleccionadoId = ref("");
 const emailManual = ref("");
 
 const plantillaSeleccionadaId = ref("");
+// Valores del formulario de variables de la plantilla seleccionada.
+const valoresPlantilla = ref<Record<string, string>>({});
+const confirmandoReemplazo = ref(false);
 const asunto = ref("");
 const cuerpo = ref("");
 
@@ -102,6 +105,50 @@ function formatearTamano(bytes: number): string {
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+// Plantilla elegida en el selector (null con "Sin plantilla").
+const plantillaSeleccionada = computed(
+  () =>
+    plantillas.value.find(
+      (p) => String(p.id) === plantillaSeleccionadaId.value,
+    ) ?? null,
+);
+
+// Clave para comparar variables ignorando mayúsculas y espacios de más.
+function claveVariable(nombre: string): string {
+  return nombre.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// Variables únicas de la plantilla (asunto y cuerpo) en orden de aparición.
+const variablesPlantilla = computed(() => {
+  const plantilla = plantillaSeleccionada.value;
+  if (!plantilla) {
+    return [];
+  }
+  const resultado: string[] = [];
+  const vistas = new Set<string>();
+  const nombres = [
+    ...extraerVariables(plantilla.asunto),
+    ...extraerVariables(plantilla.cuerpo),
+  ];
+  for (const nombre of nombres) {
+    const clave = claveVariable(nombre);
+    if (!vistas.has(clave)) {
+      vistas.add(clave);
+      resultado.push(nombre);
+    }
+  }
+  return resultado;
+});
+
+// Todas las casillas deben tener algún texto para poder insertar.
+const puedeInsertar = computed(
+  () =>
+    plantillaSeleccionada.value !== null &&
+    variablesPlantilla.value.every(
+      (variable) => (valoresPlantilla.value[variable] ?? "").trim() !== "",
+    ),
+);
 
 // Cuenta de origen seleccionada en el select "Desde".
 const cuentaOrigen = computed(
@@ -248,24 +295,46 @@ function quitarDestinatario(clave: string) {
 
 // --- Plantilla ---
 
-// Copia la plantilla elegida a Asunto y Cuerpo sin las llaves; el texto
-// resultante se edita después como cualquier otro texto.
+// Al elegir otra plantilla se vacía su formulario; "Sin plantilla" cierra el
+// panel sin tocar el asunto ni el cuerpo ya escritos.
 function alSeleccionarPlantilla() {
   error.value = "";
+  valoresPlantilla.value = {};
+  confirmandoReemplazo.value = false;
+}
 
-  const plantilla = plantillas.value.find(
-    (p) => String(p.id) === plantillaSeleccionadaId.value,
-  );
-
+// Escribe en Asunto y Cuerpo el resultado de reemplazar las variables.
+function aplicarPlantillaEnCampos() {
+  const plantilla = plantillaSeleccionada.value;
   if (!plantilla) {
-    // "Sin plantilla": limpiamos ambos campos.
-    asunto.value = "";
-    cuerpo.value = "";
     return;
   }
+  asunto.value = reemplazarVariables(plantilla.asunto, valoresPlantilla.value);
+  cuerpo.value = reemplazarVariables(plantilla.cuerpo, valoresPlantilla.value);
+  confirmandoReemplazo.value = false;
+}
 
-  asunto.value = quitarLlaves(plantilla.asunto);
-  cuerpo.value = quitarLlaves(plantilla.cuerpo);
+// Botón "Insertar en el correo": pide confirmación si ya había texto.
+function insertarEnCorreo() {
+  if (enviando.value || !puedeInsertar.value) {
+    return;
+  }
+  if (asunto.value.trim() !== "" || cuerpo.value.trim() !== "") {
+    confirmandoReemplazo.value = true;
+    return;
+  }
+  aplicarPlantillaEnCampos();
+}
+
+function confirmarReemplazo() {
+  if (enviando.value) {
+    return;
+  }
+  aplicarPlantillaEnCampos();
+}
+
+function cancelarReemplazo() {
+  confirmandoReemplazo.value = false;
 }
 
 // --- Adjuntos ---
@@ -347,10 +416,15 @@ function enviar() {
     return;
   }
 
-  // No se envía si quedan llaves dobles sin cerrar en los textos finales.
-  if (llavesSinResolver(asunto.value) || llavesSinResolver(cuerpo.value)) {
+  // No se envía si quedan llaves dobles en los textos finales.
+  if (
+    asunto.value.includes("{{") ||
+    asunto.value.includes("}}") ||
+    cuerpo.value.includes("{{") ||
+    cuerpo.value.includes("}}")
+  ) {
     error.value =
-      "Hay llaves {{ }} sin cerrar en el asunto o el cuerpo. Quítalas antes de enviar.";
+      "Quedan llaves {{ }} en el asunto o el cuerpo. Usa 'Insertar en el correo' para rellenarlas o bórralas.";
     return;
   }
 
@@ -382,6 +456,8 @@ function limpiarFormulario() {
   grupoSeleccionadoId.value = "";
   emailManual.value = "";
   plantillaSeleccionadaId.value = "";
+  valoresPlantilla.value = {};
+  confirmandoReemplazo.value = false;
   asunto.value = "";
   cuerpo.value = "";
   adjuntos.value = [];
@@ -545,6 +621,62 @@ async function confirmarYEnviar() {
           </option>
         </select>
       </label>
+
+      <!-- Panel "Usar plantilla": una casilla por variable única -->
+      <div v-if="plantillaSeleccionada" class="panel-plantilla">
+        <h3>Usar plantilla</h3>
+        <p v-if="variablesPlantilla.length === 0" class="sin-variables">
+          Esta plantilla no tiene variables.
+        </p>
+        <div v-else class="variables-plantilla">
+          <label
+            v-for="variable in variablesPlantilla"
+            :key="variable"
+            class="campo"
+          >
+            {{ variable }}
+            <input
+              v-model="valoresPlantilla[variable]"
+              type="text"
+              :placeholder="variable"
+              :disabled="enviando || confirmandoReemplazo"
+            />
+          </label>
+        </div>
+
+        <div class="acciones">
+          <button
+            type="button"
+            class="btn-insertar"
+            :disabled="!puedeInsertar || enviando || confirmandoReemplazo"
+            @click="insertarEnCorreo"
+          >
+            Insertar en el correo
+          </button>
+        </div>
+
+        <div v-if="confirmandoReemplazo" class="confirmacion-reemplazo">
+          <p>Esto reemplazará el asunto y el cuerpo actuales</p>
+          <div class="acciones">
+            <button
+              type="button"
+              class="btn-confirmar"
+              :disabled="enviando"
+              @click="confirmarReemplazo"
+            >
+              Reemplazar
+            </button>
+            <button
+              type="button"
+              class="btn-volver"
+              :disabled="enviando"
+              @click="cancelarReemplazo"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- Asunto y cuerpo editables a mano -->
       <label class="campo">
@@ -888,9 +1020,72 @@ textarea {
   padding-left: 1.25rem;
 }
 
+.panel-plantilla {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #646cff;
+  border-radius: 6px;
+}
+
+.panel-plantilla h3 {
+  margin: 0;
+}
+
+.variables-plantilla {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.variables-plantilla .campo {
+  flex: 1 1 180px;
+}
+
+.sin-variables {
+  margin: 0;
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+
+.confirmacion-reemplazo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #c27a00;
+  border-radius: 6px;
+}
+
+.confirmacion-reemplazo p {
+  margin: 0;
+  font-weight: 600;
+}
+
 .acciones {
   display: flex;
   gap: 0.5rem;
+}
+
+.btn-insertar {
+  padding: 0.55rem 1.1rem;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background-color: #646cff;
+}
+
+.btn-insertar:hover:not(:disabled) {
+  background-color: #535bf2;
+}
+
+.btn-insertar:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .btn-enviar {
