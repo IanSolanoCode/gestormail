@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos, no se descargan adjuntos y **no se envía nada**. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El backend de envío real por SMTP ya existe (`enviar_correo` en `correo_smtp.rs`), pero la pantalla de Redactar todavía no lo invoca (no hay botón de envío real). `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -126,7 +126,9 @@ src-tauri/
   Cargo.toml              Dependencias: tauri 2, tauri-plugin-opener, tauri-plugin-dialog, serde, serde_json,
                           rusqlite (bundled), reqwest (rustls), tokio, sha2, base64, rand, url,
                           keyring (con feature "windows-native"), async-imap (runtime-tokio),
-                          tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding).
+                          tokio-rustls (ring), rustls-native-certs, futures-util, mail-parser (full_encoding),
+                          lettre (0.11, default-features=false, features builder, hostname, smtp-transport,
+                          tokio1 y tokio1-rustls-tls).
   tauri.conf.json         Configuración de la app (productName gestormail, identifier com.ian.gestormail).
   capabilities/default.json  Permisos de Tauri: core:default, dialog:default y opener:allow-open-url con
                           scope solo http://*, https://* y mailto:* (mínimo para abrir enlaces con openUrl).
@@ -211,14 +213,41 @@ src-tauri/
                             borrar, mover, copiar, hacer EXPUNGE ni aceptar banderas arbitrarias.
                           - Los errores nunca incluyen remitentes, asuntos, contenido, adjuntos ni tokens; el
                             contenido de los correos es privado y no debe imprimirse ni registrarse en logs.
+  src/correo_smtp.rs      Envío real por SMTP de Gmail con XOAUTH2 (backend listo; sin pantalla conectada):
+                          comando enviar_correo(app, estado, tokens, cuenta_id, destinatarios,
+                          ocultar_destinatarios, asunto, cuerpo, adjuntos) -> Result<(), String>.
+                          - Valida en Rust: 1–100 destinatarios, formato de email, sin duplicados normalizando
+                            trim/minúsculas, asunto no vacío y rechazo de CR/LF en asunto, destinatarios y
+                            nombres de adjuntos (anti-inyección de cabeceras). También valida la dirección de
+                            la propia cuenta (`email_valido`) antes de construir el mensaje, con error genérico.
+                          - `repartir_destinatarios` (función pura): con más de un destinatario y
+                            ocultar_destinatarios=true, Para = la propia cuenta y Cco = el resto excluyendo la
+                            cuenta comparada en minúsculas (no aparece a la vez en Para y Cco). Si la cuenta es
+                            el único destinatario, queda solo en Para (sin Cco). Si no se oculta, todos en Para.
+                          - Pruebas unitarias en `#[cfg(test)] mod pruebas` (20 pruebas, sin red, BD ni tokens;
+                            solo direcciones inventadas `@ejemplo.com`) que cubren `email_valido`,
+                            `validar_destinatarios`, `validar_asunto`, `repartir_destinatarios` y cabeceras/sobre
+                            de `construir_mensaje` (lettre quita la cabecera Bcc del mensaje y deja los
+                            destinatarios en el sobre).
+                          - Adjuntos: cada ruta debe ser un archivo existente (no carpeta), total máximo 18 MB
+                            (comprobado con metadatos y al leer), nombre tomado de file_name y errores sin
+                            rutas ni nombres.
+                          - TLS implícito verificado con lettre (smtp.gmail.com:465, relay = Tls::Wrapper,
+                            rustls + webpki-roots, sin texto plano) y solo Mechanism::Xoauth2 con el access
+                            token de google_auth::obtener_access_token (solo en memoria de Rust).
+                          - Timeout total de 60 s (transporte y tokio::time::timeout) y un único envío sin
+                            reintentos automáticos. No hace APPEND a IMAP (Gmail guarda la copia en Enviados).
+                          - Errores genéricos en español sin direcciones, asuntos, cuerpos, nombres de
+                            adjuntos ni tokens; 535/534 y invalid_grant usan exactamente "La sesión de Google
+                            caducó. Elimina la cuenta y vuelve a conectarla.".
   icons/, build.rs        Iconos y script de build de Tauri.
 
 docs/PROGRESO.md          Estado del proyecto: hecho, pendiente, decisiones, problemas y registro de sesiones.
 ```
 
-Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `obtener_ajuste`, `guardar_ajuste`.
+Comandos de Rust registrados hoy en `generate_handler!`: `greet`, `agregar_contacto`, `listar_contactos`, `crear_grupo`, `listar_grupos`, `agregar_contacto_a_grupo`, `quitar_contacto_de_grupo`, `contactos_de_grupo`, `crear_plantilla`, `listar_plantillas`, `actualizar_plantilla`, `eliminar_plantilla`, `info_archivo`, `conectar_cuenta_gmail`, `listar_cuentas`, `eliminar_cuenta`, `listar_carpetas`, `estado_carpetas`, `listar_correos`, `obtener_correo`, `marcar_leido`, `marcar_favorito`, `enviar_correo`, `obtener_ajuste`, `guardar_ajuste`.
 
-`agregar_contacto`/`listar_contactos` están en `db/contactos.rs`; los de grupos en `db/grupos.rs`; los de plantillas en `db/plantillas.rs`; `listar_cuentas`/`eliminar_cuenta` en `db/cuentas.rs`; `obtener_ajuste`/`guardar_ajuste` en `db/ajustes.rs`; `listar_carpetas` y `estado_carpetas` en `correo_imap/carpetas.rs`; `listar_correos` en `correo_imap/listado.rs`; `obtener_correo` en `correo_imap/lectura.rs`; `marcar_leido` y `marcar_favorito` en `correo_imap/banderas.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
+`agregar_contacto`/`listar_contactos` están en `db/contactos.rs`; los de grupos en `db/grupos.rs`; los de plantillas en `db/plantillas.rs`; `listar_cuentas`/`eliminar_cuenta` en `db/cuentas.rs`; `obtener_ajuste`/`guardar_ajuste` en `db/ajustes.rs`; `listar_carpetas` y `estado_carpetas` en `correo_imap/carpetas.rs`; `listar_correos` en `correo_imap/listado.rs`; `obtener_correo` en `correo_imap/lectura.rs`; `marcar_leido` y `marcar_favorito` en `correo_imap/banderas.rs`; `enviar_correo` en `correo_smtp.rs`. `correos_de_prueba` fue eliminado. **No existe ningún comando que devuelva un access token o un refresh token.**
 
 Reglas de seguridad del visor de correo:
 
@@ -256,6 +285,7 @@ Desde la raíz del proyecto:
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
+- `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
 ## Convenciones del proyecto
 

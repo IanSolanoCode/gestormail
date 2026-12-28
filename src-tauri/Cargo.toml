@@ -49,6 +49,8 @@ rustls-native-certs = "0.8"
 futures-util = "0.3"
 # Decodificación de cabeceras MIME (palabras codificadas =?UTF-8?...?=, direcciones, fechas).
 mail-parser = { version = "1", features = ["full_encoding"] }
+# Envío SMTP asíncrono con tokio, rustls y autenticación XOAUTH2 (builder MIME incluido).
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -72,13 +72,22 @@ Estado del proyecto a 27 de diciembre de 2026. Todo lo descrito aquí correspond
   - Enlaces: el padre escucha los clics del iframe (`allow-same-origin`), evita la navegación y abre la URL con `openUrl` del plugin opener solo si es `http`, `https` o `mailto`.
   - Adjuntos: lista de nombre y tamaño legible con "Descarga disponible próximamente".
   - `capabilities/default.json`: se sustituyó `opener:default` por `opener:allow-open-url` con scope explícito solo para `http://*`, `https://*` y `mailto:*` (permiso mínimo; ya no se incluye `reveal-item-in-dir`).
+- **Backend de envío real por SMTP (sin pantalla conectada todavía)**:
+  - `src-tauri/src/correo_smtp.rs` y comando `enviar_correo` registrado en `lib.rs`; dependencia `lettre` 0.11 (`default-features = false`, features `builder`, `hostname`, `smtp-transport`, `tokio1`, `tokio1-rustls-tls`).
+  - Validaciones en Rust: 1–100 destinatarios, email válido, sin duplicados (trim + minúsculas), asunto no vacío y rechazo de CR/LF en asunto, destinatarios y nombres de adjuntos. La dirección de la propia cuenta también se valida con `email_valido` antes de construir el mensaje (error genérico en español).
+  - `repartir_destinatarios` (función pura): con más de un destinatario y `ocultar_destinatarios` activo, Para = la propia cuenta y Cco = los demás, excluyendo la propia cuenta comparada en minúsculas para no duplicarla; si la cuenta es el único destinatario queda solo en Para (sin Cco); sin ocultar, todos en Para.
+  - **Pruebas automáticas** (`cargo test`, 20 pruebas en `correo_smtp.rs`): sin red, sin tokens y sin base de datos real, con direcciones inventadas `@ejemplo.com`; cubren `email_valido`, `validar_destinatarios`, `validar_asunto`, `repartir_destinatarios` y el reparto Para/Cco de `construir_mensaje` leyendo el mensaje formateado y el sobre.
+  - Adjuntos: archivos existentes (no carpetas), máximo 18 MB en total, nombre tomado de la ruta y errores sin rutas ni nombres.
+  - TLS implícito verificado en `smtp.gmail.com:465` (lettre `relay` = `Tls::Wrapper`, rustls con `webpki-roots`), solo `Mechanism::Xoauth2` con el access token en memoria de `google_auth::obtener_access_token`, timeout de 60 s y un único intento sin reintentos; no hace `APPEND` a IMAP.
+  - Errores genéricos en español sin datos privados; sesión caducada devuelve exactamente "La sesión de Google caducó. Elimina la cuenta y vuelve a conectarla.".
+  - La pantalla `VistaRedactar.vue` sigue sin botón de envío real y no invoca el comando.
 - **Documentación**: `AGENTS.md`, `docs/PROGRESO.md` y `README.md`.
 
 ## Pendiente (orden sugerido)
 
 1. **Descargar adjuntos** desde el visor (por ahora solo se muestran nombre y tamaño).
 2. **Imágenes incrustadas `cid:`** en el visor (por ahora no se resuelven).
-3. **SMTP para Gmail** y **envío real**: enviar desde "Redactar" con la cuenta de origen, leer y adjuntar de verdad los archivos elegidos, y limpiar los campos solo tras un envío exitoso.
+3. **Conectar "Redactar" con el envío real**: el backend SMTP (`enviar_correo`) ya existe; falta añadir el botón/invocación desde `VistaRedactar.vue`, estados de envío/error y limpiar los campos solo tras un envío exitoso.
 4. **Microsoft y Yahoo** como proveedores adicionales.
 5. **Ejecutable e instalador** publicados en GitHub Releases.
 
@@ -116,12 +125,16 @@ Estado del proyecto a 27 de diciembre de 2026. Todo lo descrito aquí correspond
 - **Ignorar respuestas atrasadas comparando el `uid`**: si el usuario cambia de correo mientras se descarga el anterior, la respuesta vieja se descarta para no mostrar contenido equivocado.
 - **Permiso mínimo de opener**: `opener:allow-open-url` con scope `http://*`, `https://*`, `mailto:*`; el frontend además valida el protocolo antes de llamar a `openUrl`.
 - **Límite de 25 MB para descargar un correo**: evita descargar mensajes enormes en memoria; se comprueba `RFC822.SIZE` antes de pedir el cuerpo.
+- **Validación del envío en Rust y rechazo de CR/LF**: no se confía solo en el frontend; se validan destinatarios, asunto y adjuntos en `correo_smtp.rs`, y se rechazan saltos de línea en asunto, direcciones y nombres de adjuntos para evitar inyección de cabeceras.
+- **Límite de 18 MB en adjuntos y 60 s sin reintentos**: 18 MB en bruto ocupan ~24 MB en Base64 y dejan margen bajo el límite de 25 MB de Gmail; un único intento con timeout evita duplicar correos por reintentos automáticos.
+- **Cco con la propia cuenta en Para y sin `APPEND` a IMAP**: al ocultar destinatarios, el mensaje se envía a la propia cuenta y los destinatarios van en Cco (excluyendo la propia cuenta si estaba en la lista); Gmail guarda la copia en Enviados automáticamente al enviar por SMTP.
+- **Función pura `repartir_destinatarios` y pruebas con direcciones inventadas**: separar la decisión Para/Cco de la construcción MIME permite probarla sin red ni Tauri; las pruebas usan `@ejemplo.com` para no filtrar ni depender de correos reales.
 
 ## Problemas conocidos
 
 - En "Redactar", si se edita el asunto o el cuerpo a mano y después se escribe en un input de marcador, los campos se recalculan desde el texto original de la plantilla y esa edición manual se reemplaza.
 - La caché `contactosPorGrupo` de "Redactar" no se invalida si los miembros de un grupo cambian mientras la vista sigue montada; el contador y el resumen podrían quedar desactualizados hasta recargar.
-- No hay pruebas automatizadas (ni unitarias ni de integración) todavía.
+- Hay 20 pruebas unitarias de validaciones y reparto Para/Cco en `correo_smtp.rs`; todavía no hay pruebas de integración de IMAP/OAuth ni de la interfaz.
 - El visor ya muestra el contenido del correo, pero las imágenes incrustadas con `cid:` no se muestran todavía (se bloquean por la CSP) y los adjuntos solo listan nombre y tamaño (sin descarga).
 - Riesgo de privacidad: por defecto las imágenes remotas están permitidas (`cargar_imagenes_remotas = true`); si no se desactiva en Ajustes, los remitentes pueden detectar la apertura mediante píxeles de rastreo.
 - Los correos de más de 25 MB no se pueden abrir todavía.
@@ -157,3 +170,5 @@ Estado del proyecto a 27 de diciembre de 2026. Todo lo descrito aquí correspond
 - **2026-12-26 — Ordena `db.rs` en módulos por responsabilidad**: `src-tauri/src/db.rs` pasa a `src-tauri/src/db/` con `mod.rs` (submódulos y `pub use` para conservar las rutas `crate::db::*`), `conexion.rs`, `contactos.rs`, `grupos.rs`, `plantillas.rs`, `cuentas.rs` y `ajustes.rs`; sin cambios de SQL, comandos, mensajes, claves de ajustes ni seguridad. Etiqueta local `antes-de-ordenar`; `cargo check` ejecutado tras cada submódulo (`npm run build` sin cambios de frontend).
 - **2026-12-27 — Ordena `correo_imap.rs` en módulos por responsabilidad**: `src-tauri/src/correo_imap.rs` pasa a `src-tauri/src/correo_imap/` con `mod.rs` (solo submódulos y `pub use` de los seis comandos para conservar las rutas y dejar `lib.rs` sin cambios), `conexion.rs` (`conectar_y_autenticar` `pub(super)`, TLS verificado y XOAUTH2), `carpetas.rs` (`listar_carpetas`/`estado_carpetas`), `listado.rs` (`listar_correos`), `lectura.rs` (`obtener_correo`, límite 25 MB) y `banderas.rs` (`marcar_leido`/`marcar_favorito`, lista blanca `BanderaPermitida`); sin cambios de comportamiento, mensajes, consultas IMAP ni seguridad. `cargo check` tras cada submódulo y `npm run build` correctos; sin `println!`/`eprintln!`/`dbg!`/`log::` en los archivos nuevos.
 - **2026-12-27 — Ordena `google_auth.rs` en módulos por responsabilidad**: `src-tauri/src/google_auth.rs` pasa a `src-tauri/src/google_auth/` con `mod.rs` (submódulos y reexportaciones para conservar las rutas `crate::google_auth::...`; `obtener_access_token` con `pub(crate) use` para mantener su visibilidad original), `tokens.rs` (caché en memoria `EstadoTokens`), `credenciales.rs` (`google_client.json`, refresh token en `keyring`, lectura de vuelta y `obtener_access_token`), `servidor_local.rs` (127.0.0.1, puerto aleatorio, una petición, `state` y 2 minutos) e `inicio_sesion.rs` (PKCE S256, URLs, scopes y `conectar_cuenta_gmail`); sin cambios de comportamiento, mensajes, URLs ni seguridad. `cargo check` tras cada submódulo y `npm run build` correctos; sin `println!`/`eprintln!`/`dbg!`/`log::`/`tracing::` en `google_auth/`.
+- **2026-12-27 — Recupera solo el backend SMTP de `respaldo-envio-real`**: se trae únicamente `src-tauri/src/correo_smtp.rs`, se añade `lettre` 0.11 a `Cargo.toml` y se registra `mod correo_smtp` / `enviar_correo` en `lib.rs`; sin tocar `.vue`, `.ts`, `db/`, `correo_imap/` ni `google_auth/`. `cargo check` y `npm run build` correctos; sin `println!`/`eprintln!`/`dbg!`/`log::`/`tracing::` en `correo_smtp.rs`; sin commit todavía.
+- **2026-12-27 — Corrige SMTP y añade pruebas**: `construir_mensaje` valida la dirección de la propia cuenta con `email_valido`; `repartir_destinatarios` es una función pura que, con `ocultar_destinatarios` y varios destinatarios, excluye la propia cuenta (normalizada a minúsculas) de Cco; si la cuenta es el único destinatario queda solo en Para. Se añaden 20 pruebas en `correo_smtp.rs` con direcciones `@ejemplo.com`, sin red/BD/tokens. `cargo test` (20/20), `cargo check` y `npm run build` correctos; sin `println!`/`eprintln!`/`dbg!`/`log::`/`tracing::` en `correo_smtp.rs`; commit local `Recupera el envío por SMTP (solo backend): validaciones, CCO sin duplicar la cuenta y pruebas` sin push.
