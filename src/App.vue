@@ -690,8 +690,14 @@ function cambiarVista(vista: Vista) {
       @actualizar-marcar-leido="actualizarAjusteMarcarLeido"
     />
 
-    <!-- Vista de redactar: recibe las cuentas reales por props -->
-    <VistaRedactar v-else :cuentas="cuentas" />
+    <!-- Vista de redactar: se mantiene viva con KeepAlive para que un envío
+         en curso continúe y muestre su resultado al volver a esta vista -->
+    <KeepAlive>
+      <VistaRedactar
+        v-if="vistaActual === 'redactar'"
+        :cuentas="cuentas"
+      />
+    </KeepAlive>
 
     <!-- Aviso discreto de error para acciones optimistas revertidas -->
     <p v-if="avisoError" class="aviso-error" role="status">

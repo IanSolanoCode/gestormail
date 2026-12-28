@@ -3,13 +3,19 @@ import { computed, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Adjunto, Contacto, Cuenta, Grupo, Plantilla } from "../types";
-import { extraerMarcadores, rellenarMarcadores } from "../utils/marcadores";
+import {
+  extraerMarcadores,
+  marcadoresPendientes,
+  rellenarMarcadores,
+  tieneLlavesVacias,
+} from "../utils/marcadores";
 
 // Estructura del componente:
 // - Recibe por props las cuentas conectadas (para el select "Desde").
 // - Habla con Rust para cargar contactos, grupos y plantillas.
-// - "Enviar" todavía no envía nada: solo calcula los destinatarios finales
-//   (resolviendo grupos y quitando repetidos) y muestra un resumen.
+// - "Enviar" valida, muestra una confirmación en pantalla y llama a
+//   enviar_correo. La vista se mantiene viva con KeepAlive en App.vue para que
+//   un envío en curso termine y muestre su resultado al volver.
 
 // Props: cuentas conectadas que vienen de App.vue.
 const props = defineProps<{
@@ -22,13 +28,13 @@ type Destinatario =
   | { tipo: "email"; clave: string; email: string; texto: string }
   | { tipo: "grupo"; clave: string; grupoId: number; texto: string };
 
-// Resumen que se muestra tras pulsar "Enviar".
-interface Resumen {
+// Datos congelados del correo que se muestran en la confirmación.
+interface Confirmacion {
   origen: Cuenta;
   emails: string[];
   asunto: string;
   cuerpo: string;
-  adjuntos: string[];
+  adjuntos: Adjunto[];
 }
 
 // Límite habitual de Gmail: solo avisamos, no bloqueamos el envío.
@@ -77,11 +83,23 @@ const cuerpo = ref("");
 const adjuntos = ref<Adjunto[]>([]);
 
 const error = ref("");
-const resumen = ref<Resumen | null>(null);
+const exito = ref("");
+const confirmacion = ref<Confirmacion | null>(null);
+const ocultarDestinatarios = ref(true);
+// Impide entrar dos veces en confirmarYEnviar aunque se pulse varias veces.
+const enviando = ref(false);
 
 // Tamaño total de los adjuntos en bytes.
 const tamanoTotalAdjuntos = computed(() =>
   adjuntos.value.reduce((total, adjunto) => total + adjunto.tamano, 0),
+);
+
+// Tamaño total de los adjuntos guardados en la confirmación actual.
+const tamanoTotalConfirmacion = computed(() =>
+  (confirmacion.value?.adjuntos ?? []).reduce(
+    (total, adjunto) => total + adjunto.tamano,
+    0,
+  ),
 );
 
 // Convierte bytes a un texto legible en B, KB o MB.
@@ -341,13 +359,16 @@ function quitarAdjunto(ruta: string) {
   adjuntos.value = adjuntos.value.filter((a) => a.ruta !== ruta);
 }
 
-// --- Envío (simulado) ---
+// --- Envío real ---
 
-// Botón "Enviar": valida, reutiliza destinatariosUnicos (sin volver a llamar
-// a Rust) y muestra el resumen.
+// Botón "Enviar": valida en orden y, si todo está bien, abre la confirmación.
 function enviar() {
+  if (enviando.value) {
+    return;
+  }
   error.value = "";
-  resumen.value = null;
+  exito.value = "";
+  confirmacion.value = null;
 
   if (!cuentaOrigen.value) {
     error.value = "Selecciona una cuenta de origen.";
@@ -361,19 +382,105 @@ function enviar() {
     return;
   }
 
+  if (emails.length > 100) {
+    error.value = "No se pueden enviar a más de 100 destinatarios.";
+    return;
+  }
+
   if (asunto.value.trim() === "") {
     error.value = "El asunto no puede estar vacío.";
     return;
   }
 
-  resumen.value = {
+  // Se validan los textos finales de los campos, no la plantilla original.
+  const pendientes = [
+    ...marcadoresPendientes(asunto.value),
+    ...marcadoresPendientes(cuerpo.value),
+  ].filter((nombre, indice, lista) => lista.indexOf(nombre) === indice);
+
+  if (pendientes.length > 0) {
+    error.value = `Campos sin rellenar: ${pendientes.join(", ")}`;
+    return;
+  }
+
+  if (tieneLlavesVacias(asunto.value) || tieneLlavesVacias(cuerpo.value)) {
+    error.value =
+      "Hay llaves {{ }} sin nombre de campo. Edita la plantilla en Plantillas o corrige el texto.";
+    return;
+  }
+
+  // Por defecto, con varios destinatarios se ocultan entre sí.
+  ocultarDestinatarios.value = emails.length > 1;
+  confirmacion.value = {
     origen: cuentaOrigen.value,
-    emails,
+    emails: [...emails],
     asunto: asunto.value,
     cuerpo: cuerpo.value,
-    // En el resumen solo incluimos los nombres de los adjuntos.
-    adjuntos: adjuntos.value.map((a) => a.nombre),
+    adjuntos: adjuntos.value.map((adjunto) => ({ ...adjunto })),
   };
+}
+
+// Vuelve al formulario sin perder el borrador.
+function volverAEditar() {
+  if (enviando.value) {
+    return;
+  }
+  confirmacion.value = null;
+  error.value = "";
+}
+
+// Limpia todos los campos solo después de un envío aceptado.
+function limpiarFormulario() {
+  destinatarios.value = [];
+  contactosPorGrupo.value = new Map();
+  contactoSeleccionadoId.value = "";
+  grupoSeleccionadoId.value = "";
+  emailManual.value = "";
+  plantillaSeleccionadaId.value = "";
+  asuntoBase.value = null;
+  cuerpoBase.value = null;
+  valores.value = {};
+  asunto.value = "";
+  cuerpo.value = "";
+  adjuntos.value = [];
+  confirmacion.value = null;
+  ocultarDestinatarios.value = true;
+  error.value = "";
+}
+
+// "Confirmar y enviar": llama a Rust con los datos confirmados.
+async function confirmarYEnviar() {
+  if (enviando.value) {
+    return;
+  }
+  const datos = confirmacion.value;
+  if (!datos) {
+    return;
+  }
+
+  enviando.value = true;
+  error.value = "";
+  exito.value = "";
+
+  try {
+    await invoke("enviar_correo", {
+      cuentaId: datos.origen.id,
+      destinatarios: datos.emails,
+      ocultarDestinatarios:
+        datos.emails.length > 1 ? ocultarDestinatarios.value : false,
+      asunto: datos.asunto,
+      cuerpo: datos.cuerpo,
+      adjuntos: datos.adjuntos.map((adjunto) => adjunto.ruta),
+    });
+
+    exito.value = `Gmail aceptó el correo para enviarlo a ${datos.emails.length} destinatario(s). Si alguna dirección no existe, recibirás un aviso de rebote (Mail Delivery Subsystem) en tu bandeja de entrada.`;
+    limpiarFormulario();
+  } catch (e) {
+    // El borrador queda intacto si el envío falla.
+    error.value = String(e);
+  } finally {
+    enviando.value = false;
+  }
 }
 </script>
 
@@ -385,7 +492,11 @@ function enviar() {
       <!-- Cuenta de origen: selector real o aviso si no hay cuentas -->
       <label class="campo">
         Desde
-        <select v-if="props.cuentas.length" v-model="cuentaOrigenId">
+        <select
+          v-if="props.cuentas.length"
+          v-model="cuentaOrigenId"
+          :disabled="enviando"
+        >
           <option
             v-for="cuenta in props.cuentas"
             :key="cuenta.id"
@@ -413,6 +524,7 @@ function enviar() {
               type="button"
               class="chip-quitar"
               title="Quitar"
+              :disabled="enviando"
               @click="quitarDestinatario(destinatario.clave)"
             >
               x
@@ -422,7 +534,11 @@ function enviar() {
 
         <div class="agregar-destinatarios">
           <!-- Agregar desde un contacto -->
-          <select v-model="contactoSeleccionadoId" @change="agregarContactoSeleccionado">
+          <select
+            v-model="contactoSeleccionadoId"
+            :disabled="enviando"
+            @change="agregarContactoSeleccionado"
+          >
             <option value="">Elegir contacto...</option>
             <option
               v-for="contacto in contactos"
@@ -434,7 +550,11 @@ function enviar() {
           </select>
 
           <!-- Agregar desde un grupo -->
-          <select v-model="grupoSeleccionadoId" @change="agregarGrupoSeleccionado">
+          <select
+            v-model="grupoSeleccionadoId"
+            :disabled="enviando"
+            @change="agregarGrupoSeleccionado"
+          >
             <option value="">Elegir grupo...</option>
             <option
               v-for="grupo in grupos"
@@ -450,6 +570,7 @@ function enviar() {
             v-model="emailManual"
             type="email"
             placeholder="Escribe un email y pulsa Enter"
+            :disabled="enviando"
             @keydown.enter.prevent="agregarEmailManual"
           />
         </div>
@@ -467,7 +588,11 @@ function enviar() {
       <!-- Plantilla opcional -->
       <label class="campo">
         Plantilla (opcional)
-        <select v-model="plantillaSeleccionadaId" @change="alSeleccionarPlantilla">
+        <select
+          v-model="plantillaSeleccionadaId"
+          :disabled="enviando"
+          @change="alSeleccionarPlantilla"
+        >
           <option value="">Sin plantilla</option>
           <option
             v-for="plantilla in plantillas"
@@ -487,6 +612,7 @@ function enviar() {
             :value="valores[marcador] ?? ''"
             type="text"
             :placeholder="marcador"
+            :disabled="enviando"
             @input="alEscribirMarcador(marcador, $event)"
           />
         </label>
@@ -495,7 +621,12 @@ function enviar() {
       <!-- Asunto y cuerpo editables a mano -->
       <label class="campo">
         Asunto
-        <input v-model="asunto" type="text" placeholder="Asunto del correo" />
+        <input
+          v-model="asunto"
+          type="text"
+          placeholder="Asunto del correo"
+          :disabled="enviando"
+        />
       </label>
 
       <label class="campo">
@@ -504,14 +635,20 @@ function enviar() {
           v-model="cuerpo"
           rows="8"
           placeholder="Escribe el cuerpo del correo"
+          :disabled="enviando"
         ></textarea>
       </label>
 
-      <!-- Adjuntos: solo guardamos la lista de rutas elegidas -->
+      <!-- Adjuntos: guardamos la lista de rutas y metadatos elegidos -->
       <div class="campo adjuntos">
         <div class="cabecera-adjuntos">
           <span>Adjuntos</span>
-          <button type="button" class="btn-adjuntar" @click="adjuntarArchivos">
+          <button
+            type="button"
+            class="btn-adjuntar"
+            :disabled="enviando"
+            @click="adjuntarArchivos"
+          >
             Adjuntar archivos
           </button>
         </div>
@@ -530,6 +667,7 @@ function enviar() {
               type="button"
               class="adjunto-quitar"
               title="Quitar adjunto"
+              :disabled="enviando"
               @click="quitarAdjunto(adjunto.ruta)"
             >
               x
@@ -547,35 +685,86 @@ function enviar() {
         </p>
       </div>
 
-      <p v-if="error" class="error">{{ error }}</p>
-
       <div class="acciones">
         <!-- Sin cuentas conectadas no se puede enviar -->
         <button
           type="button"
           class="btn-enviar"
-          :disabled="props.cuentas.length === 0"
+          :disabled="props.cuentas.length === 0 || enviando"
           @click="enviar"
         >
           Enviar
         </button>
       </div>
 
-      <!-- Resumen del envío simulado -->
-      <div v-if="resumen" class="resumen">
-        <h3>Resumen (envío simulado)</h3>
-        <p><strong>Desde:</strong> {{ resumen.origen.email }} ({{ resumen.origen.proveedor }})</p>
-        <p><strong>Destinatarios:</strong> {{ resumen.emails.length }}</p>
-        <ul class="lista-emails">
-          <li v-for="email in resumen.emails" :key="email">{{ email }}</li>
-        </ul>
-        <p><strong>Asunto:</strong> {{ resumen.asunto }}</p>
-        <p><strong>Cuerpo:</strong></p>
-        <pre class="resumen-cuerpo">{{ resumen.cuerpo }}</pre>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <p v-if="exito" class="exito" role="status">{{ exito }}</p>
+
+      <!-- Confirmación en pantalla antes de enviar -->
+      <div v-if="confirmacion" class="confirmacion">
+        <h3>Confirmar envío</h3>
+        <p>
+          <strong>Desde:</strong>
+          {{ confirmacion.origen.email }} ({{ confirmacion.origen.proveedor }})
+        </p>
+        <div class="confirmacion-destinatarios">
+          <p>
+            <strong>Destinatarios:</strong> {{ confirmacion.emails.length }}
+          </p>
+          <details>
+            <summary>Ver lista de destinatarios</summary>
+            <ul class="lista-emails">
+              <li v-for="email in confirmacion.emails" :key="email">
+                {{ email }}
+              </li>
+            </ul>
+          </details>
+        </div>
+
+        <label
+          v-if="confirmacion.emails.length > 1"
+          class="opcion-ocultar"
+        >
+          <input
+            v-model="ocultarDestinatarios"
+            type="checkbox"
+            :disabled="enviando"
+          />
+          Ocultar destinatarios entre sí (CCO)
+        </label>
+        <p
+          v-if="confirmacion.emails.length > 1"
+          class="ayuda-ocultar"
+        >
+          Cada persona recibe el correo sin ver las direcciones de las demás; tú
+          recibes una copia.
+        </p>
+
+        <p><strong>Asunto:</strong> {{ confirmacion.asunto }}</p>
         <p>
           <strong>Adjuntos:</strong>
-          {{ resumen.adjuntos.length ? resumen.adjuntos.join(", ") : "Ninguno" }}
+          {{ confirmacion.adjuntos.length }} ·
+          {{ formatearTamano(tamanoTotalConfirmacion) }}
         </p>
+
+        <div class="acciones">
+          <button
+            type="button"
+            class="btn-confirmar"
+            :disabled="enviando"
+            @click="confirmarYEnviar"
+          >
+            {{ enviando ? "Enviando…" : "Confirmar y enviar" }}
+          </button>
+          <button
+            type="button"
+            class="btn-volver"
+            :disabled="enviando"
+            @click="volverAEditar"
+          >
+            Volver a editar
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -818,25 +1007,87 @@ textarea {
   font-weight: 600;
 }
 
-.resumen {
+.exito {
+  margin: 0;
+  color: #1f7a3d;
+  font-weight: 600;
+}
+
+.confirmacion {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
   padding: 0.75rem 1rem;
   border: 1px solid #646cff;
   border-radius: 6px;
 }
 
-.resumen p {
-  margin: 0 0 0.5rem;
+.confirmacion p {
+  margin: 0;
+}
+
+.confirmacion-destinatarios {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.confirmacion-destinatarios summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.opcion-ocultar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.ayuda-ocultar {
+  font-size: 0.8rem;
+  opacity: 0.75;
 }
 
 .lista-emails {
-  margin: 0 0 0.75rem;
+  margin: 0.25rem 0 0.5rem;
   padding-left: 1.25rem;
 }
 
-.resumen-cuerpo {
-  margin: 0;
-  white-space: pre-wrap;
+.btn-confirmar,
+.btn-volver {
+  padding: 0.55rem 1.1rem;
+  border-radius: 6px;
+  cursor: pointer;
   font: inherit;
-  line-height: 1.6;
+  font-weight: 600;
+}
+
+.btn-confirmar {
+  border: none;
+  color: #ffffff;
+  background-color: #646cff;
+}
+
+.btn-confirmar:hover:not(:disabled) {
+  background-color: #535bf2;
+}
+
+.btn-volver {
+  border: 1px solid #646cff;
+  color: inherit;
+  background-color: transparent;
+}
+
+.btn-volver:hover:not(:disabled) {
+  background-color: rgba(100, 108, 255, 0.12);
+}
+
+.btn-confirmar:disabled,
+.btn-volver:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

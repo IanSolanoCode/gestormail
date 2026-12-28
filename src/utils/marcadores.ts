@@ -26,6 +26,17 @@ export function extraerMarcadores(texto: string): string[] {
   return [...encontrados];
 }
 
+// marcadoresPendientes devuelve los nombres únicos de los marcadores que aún
+// quedan en el texto final (mismo formato que extraerMarcadores).
+export function marcadoresPendientes(texto: string): string[] {
+  return extraerMarcadores(texto);
+}
+
+// tieneLlavesVacias detecta {{}} o {{ }} (solo espacios o nada dentro).
+export function tieneLlavesVacias(texto: string): boolean {
+  return /\{\{\s*\}\}/.test(texto);
+}
+
 // rellenarMarcadores reemplaza cada marcador {{campo}} por su valor.
 // Si el valor no existe o está vacío, deja el marcador tal cual.
 export function rellenarMarcadores(

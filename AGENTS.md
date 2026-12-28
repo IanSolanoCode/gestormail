@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El backend de envío real por SMTP ya existe (`enviar_correo` en `correo_smtp.rs`), pero la pantalla de Redactar todavía no lo invoca (no hay botón de envío real). `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El envío real por SMTP ya está conectado: el botón Enviar de Redactar valida los campos finales (marcadores pendientes y llaves vacías), muestra una confirmación en pantalla con opción CCO y llama a `enviar_correo`; el borrador solo se limpia si Gmail acepta el envío. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -50,7 +50,9 @@ src/
                           favorito refresca contadores con estado_carpetas en segundo plano (incluye
                           Destacados). Maneja @alternar-favorito (lista y visor), @marcar-no-leido y
                           @correo-leido (marcado automático ya hecho por el visor).
-                          Reparte props/emits y elige la vista con v-if / v-else-if / v-else.
+                          Reparte props/emits y elige la vista con v-if / v-else-if / v-else, salvo
+                          VistaRedactar, que va dentro de <KeepAlive> con v-if="vistaActual === 'redactar'"
+                          para que un envío en curso continúe y muestre su resultado al volver.
                           Pasa cuentas por props a VistaCuentas y VistaRedactar.
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
@@ -59,7 +61,9 @@ src/
                           rutaImap, tipo), EstadoCarpeta (rutaImap, total, noLeidos), PaginaCorreos (correos,
                           total, hayMas); tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
                           "redactar" | "cuentas" | "ajustes").
-  utils/marcadores.ts     Funciones puras extraerMarcadores y rellenarMarcadores.
+  utils/marcadores.ts     Funciones puras extraerMarcadores, rellenarMarcadores, marcadoresPendientes
+                          y tieneLlavesVacias. Sus pruebas (Vitest, npm test) están en
+                          utils/marcadores.test.ts (solo funciones puras, sin montar componentes).
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -118,8 +122,24 @@ src/
                           y sección "Probar la plantilla" con marcadores y vista previa.
     VistaRedactar.vue     Redacción: Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
                           chips de destinatarios (contacto, grupo o email a mano), plantilla con marcadores,
-                          contador de destinatarios únicos, adjuntos (selector del sistema; solo se guardan
-                          las rutas y metadatos) y resumen simulado.
+                          contador de destinatarios únicos y adjuntos (selector del sistema; guarda rutas y
+                          metadatos y las envía al backend al confirmar).
+                          - "Enviar" valida en orden: cuenta de origen; 1–100 destinatarios; asunto no vacío;
+                            marcadores pendientes en asunto/cuerpo FINALES ("Campos sin rellenar: ...") y
+                            llaves vacías {{ }} ("Hay llaves {{ }} sin nombre de campo. Edita la plantilla en
+                            Plantillas o corrige el texto."). Al primer fallo muestra el error y no avanza.
+                            Nunca incluye el contenido del correo en el error.
+                          - Si pasa, muestra un panel de confirmación en pantalla (sin confirm()): Desde,
+                            número de destinatarios con desplegable, asunto, número y tamaño de adjuntos,
+                            casilla "Ocultar destinatarios entre sí (CCO)" activada por defecto si hay más
+                            de uno (ayuda: cada persona no ve las direcciones de las demás; tú recibes copia)
+                            y botones "Confirmar y enviar"/"Volver a editar". Usa <div> y no mete <details>
+                            dentro de un <p>.
+                          - "Confirmar y enviar" llama a invoke("enviar_correo", { cuentaId, destinatarios,
+                            ocultarDestinatarios, asunto, cuerpo, adjuntos }) con las rutas de adjuntos.
+                            Mientras envía, `enviando` bloquea campos/botones, muestra "Enviando…" y evita
+                            dobles llamadas. Si Gmail acepta muestra el mensaje de aceptación/rebote y solo
+                            entonces limpia todo el formulario; si falla conserva el borrador y muestra el error.
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
@@ -284,6 +304,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; ahora `utils/marcadores.test.ts`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
@@ -301,7 +322,8 @@ Desde la raíz del proyecto:
 - `templates` de plantillas: los marcadores `{{campo}}` se guardan como texto plano y se procesan solo en el frontend con `src/utils/marcadores.ts`.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
-- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
+- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` como dependencia de desarrollo para pruebas de funciones puras (sin @vue/test-utils ni jsdom). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
+- El envío valida el asunto y el cuerpo FINALES (los campos editables que se mandan), no el texto base de la plantilla: así también detecta marcadores que el usuario dejó en el texto o volvió a escribir a mano.
 
 ## Reglas para el asistente
 
