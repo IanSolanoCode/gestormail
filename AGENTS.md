@@ -81,6 +81,11 @@ src/
                           cambió o desapareció) y reconciliarGruposBorrador (quitar chips de grupos
                           eliminados, actualizar nombre y devolver ids para refrescar miembros). Pruebas
                           Vitest en utils/borrador.test.ts.
+  utils/redactar.ts       Funciones puras de Redactar: LIMITE_ADJUNTOS, formatearTamano, esEmailValido,
+                          calcularDestinatariosUnicos, claveVariable, variablesUnicasPlantilla,
+                          construirSegmentosPlantilla, hayDatosPlantillaEscritos, resolverTextoPlantilla
+                          y validarEnvioRedactar; tipos ConfirmacionEnvio y ConfirmacionPlantilla.
+                          11 pruebas en utils/redactar.test.ts (total 41 Vitest).
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -152,7 +157,17 @@ src/
                           cerrar o anidadas muestra "Hay llaves {{ }} vacías o sin cerrar. Pon un nombre
                           dentro de cada par de llaves, por ejemplo {{nombre}}." y no guarda. En la lista
                           de plantillas, las existentes con llaves inválidas llevan el aviso "Revisar llaves".
-    VistaRedactar.vue     Redacción: Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
+    redactar/             Subcomponentes presentacionales de VistaRedactar (props + emits, sin estado
+                          persistente ni invoke; el estado y la lógica de envío viven en el padre a través
+                          de useRedactar.ts, sin usar defineModel):
+                          DestinatariosCampo.vue (chips, selectores, email manual y lista de únicos),
+                          PlantillaFormulario.vue (selector, bloques fijos, formulario/lista de variables y
+                          botón Aplicar/Editar), AdjuntosCampo.vue (lista, botón, total y aviso de 25 MB) y
+                          PanelConfirmacion.vue (panel previo al envío con CCO, asunto, cuerpo y adjuntos).
+                          useRedactar.ts conserva todo el estado del borrador, invoke y validaciones;
+                          useRecargaRedactar.ts gestiona la recarga sin borrar el borrador.
+    VistaRedactar.vue     Redacción (≈245 líneas; composición de los hijos; estado en useRedactar.ts):
+                          Desde (cuentas reales por props; si no hay, aviso y Enviar deshabilitado),
                           chips de destinatarios (contacto, grupo o email a mano), plantilla opcional,
                           contador de destinatarios únicos y adjuntos (selector del sistema; guarda rutas y
                           metadatos y las envía al backend al confirmar).
@@ -371,7 +386,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
-- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts` y `utils/borrador.test.ts`).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts` y `utils/redactar.test.ts`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
@@ -387,6 +402,7 @@ Desde la raíz del proyecto:
 - Todo comando nuevo debe importarse y registrarse en `tauri::generate_handler![...]` en `src-tauri/src/lib.rs`.
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
 - `templates` de plantillas: se guardan como texto plano con variables `{{nombre}}`; en Redactar, `extraerVariables`, `variablesSinValor` y `reemplazarVariables` de `src/utils/marcadores.ts` construyen el formulario y sustituyen las variables al pulsar "Aplicar valores" (con `estadoPlantilla` `"rellenando"` | `"aplicada"`). `llavesInvalidas` impide guardar plantillas con llaves vacías, sin cerrar o anidadas, y Enviar rechaza cualquier `{{` o `}}` que quede en los campos finales.
+- Componentes presentacionales: reciben datos por props y avisan por emits; no guardan estado que deba sobrevivir al borrador ni llaman a invoke("enviar_correo"). El padre conserva el estado dentro de KeepAlive y la lógica de envío.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` como dependencia de desarrollo para pruebas de funciones puras (sin @vue/test-utils ni jsdom). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
