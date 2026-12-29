@@ -8,7 +8,11 @@ import {
   reconciliarGruposBorrador,
   reconciliarPlantillaBorrador,
 } from "../utils/borrador";
-import { extraerVariables, reemplazarVariables } from "../utils/marcadores";
+import {
+  extraerVariables,
+  reemplazarVariables,
+  variablesSinValor,
+} from "../utils/marcadores";
 
 // Estructura del componente:
 // - Recibe por props las cuentas conectadas (para el select "Desde").
@@ -45,6 +49,11 @@ interface SegmentoPlantilla {
   texto: string;
   rellenado: boolean;
 }
+
+// Confirmación en pantalla pendiente del formulario de plantilla.
+type ConfirmacionPlantilla =
+  | { tipo: "aplicar" }
+  | { tipo: "cambiar"; plantillaId: string };
 
 // Límite habitual de Gmail: solo avisamos, no bloqueamos el envío.
 const LIMITE_ADJUNTOS = 25 * 1024 * 1024;
@@ -84,7 +93,9 @@ const plantillaSeleccionadaId = ref("");
 const plantillaEnBorrador = ref<Plantilla | null>(null);
 // Valores del formulario de variables de la plantilla seleccionada.
 const valoresPlantilla = ref<Record<string, string>>({});
-const confirmandoReemplazo = ref(false);
+// Único estado del formulario de plantilla: "rellenando" o "aplicada".
+const estadoPlantilla = ref<"rellenando" | "aplicada">("rellenando");
+const confirmacionPendiente = ref<ConfirmacionPlantilla | null>(null);
 const asunto = ref("");
 const cuerpo = ref("");
 const aviso = ref("");
@@ -162,13 +173,16 @@ const variablesPlantilla = computed(() => {
   return resultado;
 });
 
-// Todas las casillas deben tener algún texto para poder insertar.
-const puedeInsertar = computed(
+// Variables que aún no tienen texto en el formulario de la plantilla.
+const variablesFaltantes = computed(() =>
+  variablesSinValor(variablesPlantilla.value, valoresPlantilla.value),
+);
+
+// Se puede aplicar cuando hay plantilla y no falta ninguna variable.
+const puedeAplicar = computed(
   () =>
     plantillaSeleccionada.value !== null &&
-    variablesPlantilla.value.every(
-      (variable) => (valoresPlantilla.value[variable] ?? "").trim() !== "",
-    ),
+    variablesFaltantes.value.length === 0,
 );
 
 // Valores del formulario indexados por el nombre normalizado de la variable.
@@ -302,7 +316,8 @@ async function recargarDatosRedactar() {
       const nombrePlantilla = plantillaEnBorrador.value?.nombre ?? "";
       plantillaSeleccionadaId.value = "";
       valoresPlantilla.value = {};
-      confirmandoReemplazo.value = false;
+      estadoPlantilla.value = "rellenando";
+      confirmacionPendiente.value = null;
       plantillaEnBorrador.value = null;
       avisos.push(
         resultadoPlantilla.motivo === "eliminada"
@@ -473,52 +488,106 @@ function quitarDestinatario(clave: string) {
 
 // --- Plantilla ---
 
-// Al elegir otra plantilla se vacía su formulario; "Sin plantilla" cierra el
-// panel sin tocar el asunto ni el cuerpo ya escritos.
-function alSeleccionarPlantilla() {
+// Indica si el usuario ya escribió o aplicó valores en el formulario actual.
+function hayDatosPlantillaEscritos(): boolean {
+  return (
+    estadoPlantilla.value === "aplicada" ||
+    Object.values(valoresPlantilla.value).some((valor) => valor.trim() !== "")
+  );
+}
+
+// Cambia de plantilla o elige "Sin plantilla" reiniciando el formulario.
+function aplicarSeleccionPlantilla(nuevoId: string) {
+  plantillaSeleccionadaId.value = nuevoId;
+  estadoPlantilla.value = "rellenando";
+  valoresPlantilla.value = {};
+  confirmacionPendiente.value = null;
   error.value = "";
   aviso.value = "";
-  valoresPlantilla.value = {};
-  confirmandoReemplazo.value = false;
   const plantilla =
-    plantillas.value.find(
-      (p) => String(p.id) === plantillaSeleccionadaId.value,
-    ) ?? null;
+    plantillas.value.find((p) => String(p.id) === nuevoId) ?? null;
   plantillaEnBorrador.value = plantilla ? { ...plantilla } : null;
 }
 
-// Escribe en Asunto y Cuerpo el resultado de reemplazar las variables.
-function aplicarPlantillaEnCampos() {
+// Al cambiar el selector, pide confirmación si había valores escritos.
+function solicitarCambioPlantilla(evento: Event) {
+  const select = evento.target as HTMLSelectElement;
+  if (enviando.value) {
+    select.value = plantillaSeleccionadaId.value;
+    return;
+  }
+  const nuevoId = select.value;
+  if (nuevoId === plantillaSeleccionadaId.value) {
+    return;
+  }
+  if (hayDatosPlantillaEscritos()) {
+    // Dejamos el selector en la plantilla actual hasta confirmar.
+    select.value = plantillaSeleccionadaId.value;
+    confirmacionPendiente.value = { tipo: "cambiar", plantillaId: nuevoId };
+    return;
+  }
+  aplicarSeleccionPlantilla(nuevoId);
+}
+
+// Escribe el texto final resuelto en Asunto y Cuerpo y pasa a "aplicada".
+function aplicarValoresPlantilla() {
   const plantilla = plantillaSeleccionada.value;
   if (!plantilla) {
     return;
   }
   asunto.value = reemplazarVariables(plantilla.asunto, valoresPlantilla.value);
   cuerpo.value = reemplazarVariables(plantilla.cuerpo, valoresPlantilla.value);
-  confirmandoReemplazo.value = false;
+  estadoPlantilla.value = "aplicada";
+  confirmacionPendiente.value = null;
 }
 
-// Botón "Insertar en el correo": pide confirmación si ya había texto.
-function insertarEnCorreo() {
-  if (enviando.value || !puedeInsertar.value) {
+// Botón "Aplicar valores": pide confirmación si ya había texto en el correo.
+function solicitarAplicarValores() {
+  if (enviando.value || !puedeAplicar.value) {
     return;
   }
   if (asunto.value.trim() !== "" || cuerpo.value.trim() !== "") {
-    confirmandoReemplazo.value = true;
+    confirmacionPendiente.value = { tipo: "aplicar" };
     return;
   }
-  aplicarPlantillaEnCampos();
+  aplicarValoresPlantilla();
 }
 
-function confirmarReemplazo() {
+// Botón "Editar valores": vuelve a "rellenando" conservando lo escrito.
+function editarValoresPlantilla() {
   if (enviando.value) {
     return;
   }
-  aplicarPlantillaEnCampos();
+  estadoPlantilla.value = "rellenando";
+  confirmacionPendiente.value = null;
 }
 
-function cancelarReemplazo() {
-  confirmandoReemplazo.value = false;
+// Único botón del formulario: "Aplicar valores" o "Editar valores".
+function accionBotonPlantilla() {
+  if (estadoPlantilla.value === "rellenando") {
+    solicitarAplicarValores();
+  } else {
+    editarValoresPlantilla();
+  }
+}
+
+function confirmarAccionPendiente() {
+  if (enviando.value) {
+    return;
+  }
+  const pendiente = confirmacionPendiente.value;
+  if (!pendiente) {
+    return;
+  }
+  if (pendiente.tipo === "aplicar") {
+    aplicarValoresPlantilla();
+  } else {
+    aplicarSeleccionPlantilla(pendiente.plantillaId);
+  }
+}
+
+function cancelarAccionPendiente() {
+  confirmacionPendiente.value = null;
 }
 
 // --- Adjuntos ---
@@ -595,6 +664,19 @@ function enviar() {
     return;
   }
 
+  if (
+    plantillaSeleccionada.value !== null &&
+    estadoPlantilla.value === "rellenando"
+  ) {
+    if (variablesFaltantes.value.length > 0) {
+      error.value = `Faltan por rellenar: ${variablesFaltantes.value.join(", ")}`;
+    } else {
+      error.value =
+        "Pulsa «Aplicar valores» para confirmar los datos de la plantilla.";
+    }
+    return;
+  }
+
   if (asunto.value.trim() === "") {
     error.value = "El asunto no puede estar vacío.";
     return;
@@ -608,7 +690,7 @@ function enviar() {
     cuerpo.value.includes("}}")
   ) {
     error.value =
-      "Quedan llaves {{ }} en el asunto o el cuerpo. Usa 'Insertar en el correo' para rellenarlas o bórralas.";
+      "Quedan llaves {{ }} en el asunto o el cuerpo. Rellénalas o bórralas.";
     return;
   }
 
@@ -642,7 +724,8 @@ function limpiarFormulario() {
   plantillaSeleccionadaId.value = "";
   plantillaEnBorrador.value = null;
   valoresPlantilla.value = {};
-  confirmandoReemplazo.value = false;
+  estadoPlantilla.value = "rellenando";
+  confirmacionPendiente.value = null;
   aviso.value = "";
   asunto.value = "";
   cuerpo.value = "";
@@ -797,9 +880,9 @@ async function confirmarYEnviar() {
       <label class="campo">
         Plantilla (opcional)
         <select
-          v-model="plantillaSeleccionadaId"
+          :value="plantillaSeleccionadaId"
           :disabled="enviando"
-          @change="alSeleccionarPlantilla"
+          @change="solicitarCambioPlantilla"
         >
           <option value="">Sin plantilla</option>
           <option
@@ -831,55 +914,94 @@ async function confirmarYEnviar() {
           </div>
         </div>
 
-        <!-- Panel "Usar plantilla": una casilla por variable única -->
+        <!-- Panel "Usar plantilla": formulario o lista según estadoPlantilla -->
         <div class="panel-plantilla">
           <h3>Usar plantilla</h3>
-          <p v-if="variablesPlantilla.length === 0" class="sin-variables">
-            Esta plantilla no tiene variables.
-          </p>
-          <div v-else class="variables-plantilla">
-            <label
-              v-for="variable in variablesPlantilla"
-              :key="variable"
-              class="campo"
+
+          <template v-if="estadoPlantilla === 'rellenando'">
+            <p v-if="variablesPlantilla.length === 0" class="sin-variables">
+              Esta plantilla no tiene variables.
+            </p>
+            <div v-else class="variables-plantilla">
+              <label
+                v-for="variable in variablesPlantilla"
+                :key="variable"
+                class="campo"
+              >
+                {{ variable }}
+                <input
+                  v-model="valoresPlantilla[variable]"
+                  type="text"
+                  :placeholder="variable"
+                  :disabled="enviando || confirmacionPendiente !== null"
+                />
+              </label>
+            </div>
+            <p
+              v-if="variablesFaltantes.length > 0"
+              class="aviso-faltan"
+              role="status"
             >
-              {{ variable }}
-              <input
-                v-model="valoresPlantilla[variable]"
-                type="text"
-                :placeholder="variable"
-                :disabled="enviando || confirmandoReemplazo"
-              />
-            </label>
-          </div>
+              Faltan por rellenar: {{ variablesFaltantes.join(", ") }}
+            </p>
+          </template>
+
+          <template v-else>
+            <p v-if="variablesPlantilla.length === 0" class="sin-variables">
+              Esta plantilla no tiene variables.
+            </p>
+            <ul v-else class="lista-valores-aplicados">
+              <li v-for="variable in variablesPlantilla" :key="variable">
+                <strong>{{ variable }}:</strong>
+                {{ valoresPlantilla[variable] }}
+              </li>
+            </ul>
+          </template>
 
           <div class="acciones">
             <button
               type="button"
-              class="btn-insertar"
-              :disabled="!puedeInsertar || enviando || confirmandoReemplazo"
-              @click="insertarEnCorreo"
+              class="btn-aplicar"
+              :disabled="
+                enviando ||
+                confirmacionPendiente !== null ||
+                (estadoPlantilla === 'rellenando' && !puedeAplicar)
+              "
+              @click="accionBotonPlantilla"
             >
-              Insertar en el correo
+              {{
+                estadoPlantilla === "rellenando"
+                  ? "Aplicar valores"
+                  : "Editar valores"
+              }}
             </button>
           </div>
 
-          <div v-if="confirmandoReemplazo" class="confirmacion-reemplazo">
-            <p>Esto reemplazará el asunto y el cuerpo actuales</p>
+          <div v-if="confirmacionPendiente" class="confirmacion-reemplazo">
+            <p v-if="confirmacionPendiente.tipo === 'aplicar'">
+              Esto reemplazará el asunto y el cuerpo actuales
+            </p>
+            <p v-else>
+              Se perderán los valores escritos de la plantilla actual
+            </p>
             <div class="acciones">
               <button
                 type="button"
                 class="btn-confirmar"
                 :disabled="enviando"
-                @click="confirmarReemplazo"
+                @click="confirmarAccionPendiente"
               >
-                Reemplazar
+                {{
+                  confirmacionPendiente.tipo === "aplicar"
+                    ? "Reemplazar"
+                    : "Continuar"
+                }}
               </button>
               <button
                 type="button"
                 class="btn-volver"
                 :disabled="enviando"
-                @click="cancelarReemplazo"
+                @click="cancelarAccionPendiente"
               >
                 Cancelar
               </button>
@@ -1304,6 +1426,19 @@ textarea {
   opacity: 0.8;
 }
 
+.aviso-faltan {
+  margin: 0;
+  color: #c27a00;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.lista-valores-aplicados {
+  margin: 0;
+  padding-left: 1.25rem;
+  line-height: 1.6;
+}
+
 .confirmacion-reemplazo {
   display: flex;
   flex-direction: column;
@@ -1323,7 +1458,7 @@ textarea {
   gap: 0.5rem;
 }
 
-.btn-insertar {
+.btn-aplicar {
   padding: 0.55rem 1.1rem;
   border: none;
   border-radius: 6px;
@@ -1334,11 +1469,11 @@ textarea {
   background-color: #646cff;
 }
 
-.btn-insertar:hover:not(:disabled) {
+.btn-aplicar:hover:not(:disabled) {
   background-color: #535bf2;
 }
 
-.btn-insertar:disabled {
+.btn-aplicar:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

@@ -10,7 +10,7 @@ Punto clave del diseño:
 
 - Gestormail **no guarda los correos en su propia base de datos**. La idea es que lea y modifique los buzones reales de cada proveedor (protocolos/servicios del proveedor, p. ej. IMAP/SMTP), que serán la fuente de verdad.
 - La base **SQLite local solo guarda datos propios** de la app: contactos, grupos (y sus miembros), plantillas y las cuentas conectadas (email y proveedor, sin tokens).
-- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El envío real por SMTP ya está conectado: el botón Enviar de Redactar valida los campos finales (sin `{{`/`}}`), muestra una confirmación en pantalla con asunto, cuerpo, opción CCO y llama a `enviar_correo`; el borrador solo se limpia si Gmail acepta el envío. En Plantillas, `{{nombre}}` es una variable con nombre; al elegir una plantilla en Redactar aparece el panel "Usar plantilla" con una casilla por variable y "Insertar en el correo" escribe el texto ya rellenado en Asunto y Cuerpo. `correos_de_prueba` ya no existe.
+- Estado actual: las **cuentas son reales** (OAuth2 de Google y SQLite), la **barra lateral muestra las carpetas reales de Gmail** con contadores de no leídos (`STATUS`), la **bandeja lista correos reales paginados** de 50 en 50 por carpeta (`EXAMINE` + `FETCH`/`BODY.PEEK`) y el **visor descarga y muestra el contenido** del correo seleccionado de la carpeta activa (texto plano o HTML saneado en iframe, más metadatos de adjuntos sin descargarlos). Se puede **marcar leído/no leído (`\Seen`) y favorito (`\Flagged`)** reflejado en Gmail (con interfaz optimista); la lectura sigue siendo `EXAMINE` + `BODY.PEEK` + `STATUS`, solo los dos comandos de cambio abren con `SELECT` y `UID STORE`. No se borran/mueven/copian correos y no se descargan adjuntos. El envío real por SMTP ya está conectado: el botón Enviar de Redactar valida los campos finales (sin `{{`/`}}`), muestra una confirmación en pantalla con asunto, cuerpo, opción CCO y llama a `enviar_correo`; el borrador solo se limpia si Gmail acepta el envío. En Plantillas, `{{nombre}}` es una variable con nombre; al elegir una plantilla en Redactar aparece el panel "Usar plantilla" con una casilla por variable y el botón "Aplicar valores" (luego "Editar valores") que escribe el texto ya rellenado en Asunto y Cuerpo. `correos_de_prueba` ya no existe.
 
 ## Stack y estructura
 
@@ -72,9 +72,10 @@ src/
                           espacios internos colapsados y mayúsculas/minúsculas; conserva la primera
                           forma escrita y el orden), reemplazarVariables (sustituye todas las
                           apariciones con la misma normalización, deja intacta la variable si falta
-                          valor y trata el valor como texto literal) y llavesInvalidas (true con {{}} o
-                          {{ }} vacías, {{ sin cerrar, }} suelta o llaves anidadas). Sus 19 pruebas
-                          (Vitest, npm test) están en utils/marcadores.test.ts (sin montar componentes).
+                          valor y trata el valor como texto literal), variablesSinValor (nombres que
+                          faltan o están vacíos) y llavesInvalidas (true con {{}} o {{ }} vacías, {{
+                          sin cerrar, }} suelta o llaves anidadas). Sus 23 pruebas (Vitest, npm test)
+                          están en utils/marcadores.test.ts (sin montar componentes).
   utils/borrador.ts       Funciones puras de reconciliación del borrador de Redactar con datos
                           recargados: reconciliarPlantillaBorrador (mantener/cerrar si la plantilla
                           cambió o desapareció) y reconciliarGruposBorrador (quitar chips de grupos
@@ -165,15 +166,20 @@ src/
                             vacías conservan sus llaves tal como se escribieron. Debajo está el panel "Usar
                             plantilla" con una casilla de texto por variable única (detectada en asunto y
                             cuerpo, en orden de aparición; repetidas o con mayúsculas/espacios distintos
-                            son una sola). "Insertar en el correo" está deshabilitado hasta que todas las
-                            casillas tienen texto; si Asunto o Cuerpo ya tenían texto pide confirmación en
-                            pantalla ("Esto reemplazará el asunto y el cuerpo actuales") antes de
-                            reemplazar. Tras insertar, Asunto y Cuerpo son texto normal editable y se puede
-                            volver a insertar con otros valores. "Sin plantilla" cierra el panel, muestra
-                            de nuevo los campos normales y no borra lo ya escrito.
-                          - "Enviar" valida en orden: cuenta de origen; 1–100 destinatarios; asunto no vacío;
-                            que Asunto y Cuerpo finales no contengan "{{" ni "}}" ("Quedan llaves {{ }} en el
-                            asunto o el cuerpo. Usa 'Insertar en el correo' para rellenarlas o bórralas.").
+                            son una sola) y un único estado `estadoPlantilla` (`"rellenando"` | `"aplicada"`):
+                            en "rellenando" hay cajas y el botón "Aplicar valores" (deshabilitado si falta
+                            alguna variable, con aviso "Faltan por rellenar: nombre1, nombre2"); al pulsar
+                            "Aplicar valores" (con confirmación en pantalla si Asunto/Cuerpo ya tenían texto)
+                            pasa a "aplicada", sustituye las cajas por una lista de solo lectura
+                            "variable: valor" y el botón pasa a "Editar valores", que vuelve a "rellenando"
+                            conservando los valores. Cambiar de plantilla o elegir "Sin plantilla" pide
+                            confirmación en pantalla si había valores escritos y reinicia a "rellenando"
+                            vaciando las casillas; "Sin plantilla" no borra el texto de Asunto/Cuerpo.
+                          - "Enviar" valida en orden: cuenta de origen; 1–100 destinatarios; si hay plantilla
+                            activa en estado "rellenando" no avanza ("Faltan por rellenar: ..." si faltan
+                            variables, si no "Pulsa «Aplicar valores» para confirmar los datos de la
+                            plantilla."); asunto no vacío; que Asunto y Cuerpo finales no contengan "{{" ni
+                            "}}" ("Quedan llaves {{ }} en el asunto o el cuerpo. Rellénalas o bórralas.").
                             Al primer fallo muestra el error y no avanza. Nunca incluye el contenido del correo
                             en el error.
                           - Si pasa, muestra un panel de confirmación en pantalla (sin confirm()): Desde,
@@ -187,8 +193,9 @@ src/
                             ocultarDestinatarios, asunto, cuerpo, adjuntos }) con las rutas de adjuntos.
                             Mientras envía, `enviando` bloquea campos/botones, muestra "Enviando…" y evita
                             dobles llamadas. Si Gmail acepta muestra el mensaje de aceptación/rebote y solo
-                            entonces limpia todo el formulario (incluido el cierre del panel de plantilla y
-                            sus casillas); si falla conserva el borrador y muestra el error.
+                            entonces limpia todo el formulario (incluido el cierre del panel de plantilla,
+                            sus casillas y estadoPlantilla vuelve a "rellenando"); si falla conserva el
+                            borrador y muestra el error.
                           - Recarga al entrar o pulsar de nuevo Redactar (prop versionRecarga + watch,
                             onMounted/onActivated con desduplicado): vuelve a pedir contactos, grupos,
                             plantillas y emite recargarCuentas a App, sin borrar el borrador. Si hay envío
@@ -196,8 +203,10 @@ src/
                             reconciliarPlantillaBorrador (si cambió/desapareció cierra el panel con aviso)
                             y los chips con reconciliarGruposBorrador (quita eliminados, actualiza nombre)
                             y vuelve a pedir contactos_de_grupo de los grupos que siguen en el borrador.
-                            Guarda ultimaVersionRecarga/versionCarga para evitar recargas dobles y
-                            respuestas atrasadas.
+                            Si la plantilla sigue igual conserva estadoPlantilla y valores; si cambia o
+                            desaparece reinicia estadoPlantilla a "rellenando". Guarda
+                            ultimaVersionRecarga/versionCarga para evitar recargas dobles y respuestas
+                            atrasadas.
   assets/, env.d.ts, etc. Restos del template de Vite/Tauri.
 
 src-tauri/
@@ -370,14 +379,14 @@ Desde la raíz del proyecto:
 
 - Componentes Vue con `<script setup lang="ts">` y TypeScript; tipos compartidos en `src/types.ts`.
 - Datos hacia abajo por **props** y eventos hacia arriba por **emits** (`defineProps`, `defineEmits`). Las vistas de contactos, grupos, plantillas y cuentas hablan directamente con Rust; `App.vue` coordina la vista activa, los correos y las cuentas. Las cuentas se cargan una sola vez en `App.vue` (`listar_cuentas`) y se pasan por props a `VistaCuentas` y `VistaRedactar`; `VistaCuentas` avisa con `cuentasCambiadas` tras agregar o eliminar para que el padre recargue.
-- Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista`, `modo: "ninguno" | "ver" | "editar"` o `modoCorreos: "lista" | "leyendo"`) en vez de varios booleanos.
+- Para pantallas con estados excluyentes, usar **un solo ref de estado** (p. ej. `vistaActual: Vista`, `modo: "ninguno" | "ver" | "editar"`, `modoCorreos: "lista" | "leyendo"` o `estadoPlantilla: "rellenando" | "aplicada"`) en vez de varios booleanos.
 - El diseño general es una barra lateral fija (220px) y un área principal (`grid-template-columns: 220px 1fr`). Las vistas ocupan `grid-column: 2 / -1`; la de correos alterna lista o visor, nunca los dos visibles.
 - Los comandos que pueden fallar devuelven `Result<T, String>` con mensajes claros en español; el frontend los llama con `invoke` dentro de `try/catch` y muestra `String(e)` en pantalla.
 - Los ajustes usan las claves y valores de una lista fija validada en Rust (`validar_clave_ajuste`/`validar_valor_ajuste`); el frontend no decide qué claves son válidas.
 - Structs de Rust que se envían a Vue llevan `#[derive(Serialize)]`. Si tienen campos compuestos, usar `#[serde(rename_all = "camelCase")]` (como `Grupo.total_contactos` → `totalContactos`); las interfaces de `types.ts` deben coincidir.
 - Todo comando nuevo debe importarse y registrarse en `tauri::generate_handler![...]` en `src-tauri/src/lib.rs`.
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
-- `templates` de plantillas: se guardan como texto plano con variables `{{nombre}}`; en Redactar, `extraerVariables` y `reemplazarVariables` de `src/utils/marcadores.ts` construyen el formulario y sustituyen las variables al pulsar "Insertar en el correo". `llavesInvalidas` impide guardar plantillas con llaves vacías, sin cerrar o anidadas, y Enviar rechaza cualquier `{{` o `}}` que quede en los campos finales.
+- `templates` de plantillas: se guardan como texto plano con variables `{{nombre}}`; en Redactar, `extraerVariables`, `variablesSinValor` y `reemplazarVariables` de `src/utils/marcadores.ts` construyen el formulario y sustituyen las variables al pulsar "Aplicar valores" (con `estadoPlantilla` `"rellenando"` | `"aplicada"`). `llavesInvalidas` impide guardar plantillas con llaves vacías, sin cerrar o anidadas, y Enviar rechaza cualquier `{{` o `}}` que quede en los campos finales.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` como dependencia de desarrollo para pruebas de funciones puras (sin @vue/test-utils ni jsdom). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.

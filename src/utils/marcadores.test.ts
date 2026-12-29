@@ -3,6 +3,7 @@ import {
   extraerVariables,
   llavesInvalidas,
   reemplazarVariables,
+  variablesSinValor,
 } from "./marcadores";
 
 describe("extraerVariables", () => {
@@ -108,6 +109,38 @@ describe("reemplazarVariables", () => {
         otra: "Ana",
       }),
     ).toBe("Hola {{nombre}} y Ana");
+  });
+});
+
+describe("variablesSinValor", () => {
+  it("devuelve vacío si todas las variables tienen texto", () => {
+    expect(
+      variablesSinValor(["nombre", "ciudad"], {
+        nombre: "Ana",
+        ciudad: "Madrid",
+      }),
+    ).toEqual([]);
+  });
+
+  it("devuelve las variables que faltan, vacías o con solo espacios", () => {
+    expect(
+      variablesSinValor(["nombre", "ciudad", "edad"], {
+        nombre: "Ana",
+        ciudad: "   ",
+      }),
+    ).toEqual(["ciudad", "edad"]);
+  });
+
+  it("normaliza mayúsculas y espacios al buscar el valor", () => {
+    expect(
+      variablesSinValor(["Nombre Cliente"], {
+        " nombre   cliente ": "Ana",
+      }),
+    ).toEqual([]);
+  });
+
+  it("devuelve vacío si no hay variables", () => {
+    expect(variablesSinValor([], {})).toEqual([]);
   });
 });
 

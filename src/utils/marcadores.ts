@@ -27,6 +27,21 @@ export function extraerVariables(texto: string): string[] {
   return [...vistas.values()];
 }
 
+// variablesSinValor devuelve, en orden, las variables que no tienen texto.
+export function variablesSinValor(
+  variables: string[],
+  valores: Record<string, string>,
+): string[] {
+  const porClave = new Map<string, string>();
+  for (const [nombre, valor] of Object.entries(valores)) {
+    porClave.set(normalizarNombre(nombre).toLowerCase(), valor);
+  }
+  return variables.filter((variable) => {
+    const valor = porClave.get(normalizarNombre(variable).toLowerCase());
+    return valor === undefined || valor.trim() === "";
+  });
+}
+
 // reemplazarVariables reemplaza cada aparición usando la misma normalización.
 // Si falta un valor (o está vacío), deja la variable intacta. El valor se
 // inserta como texto literal mediante una función de reemplazo.
