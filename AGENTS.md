@@ -85,7 +85,12 @@ src/
                           calcularDestinatariosUnicos, claveVariable, variablesUnicasPlantilla,
                           construirSegmentosPlantilla, hayDatosPlantillaEscritos, resolverTextoPlantilla
                           y validarEnvioRedactar; tipos ConfirmacionEnvio y ConfirmacionPlantilla.
-                          11 pruebas en utils/redactar.test.ts (total 41 Vitest).
+                          11 pruebas en utils/redactar.test.ts (total 57 Vitest).
+  utils/correoHtml.ts     Funciones puras de seguridad del HTML del visor: sanearHtmlCorreo (DOMPurify
+                          con la misma configuración restrictiva), esUrlRemota, detectarImagenesRemotas,
+                          construirCsp, construirSrcdoc, obtenerUrlEnlacePermitido y esEnlacePermitido.
+                          16 pruebas en utils/correoHtml.test.ts con jsdom solo en ese archivo.
+  utils/correoFormato.ts  formatearFechaLarga para la cabecera del visor.
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
@@ -116,25 +121,34 @@ src/
                           Props: nombreCarpeta, correos, total, hayMas, correoSeleccionadoUid, cargando,
                           cargandoMas, error, errorCargarMas, hayCuenta.
                           Emits: seleccionar, actualizar, cargarMas, alternarFavorito(correo).
+    visor/                Subcomponentes presentacionales de VisorCorreo:
+                          CuerpoCorreoHtml.vue (HTML ya saneado en <iframe sandbox="allow-same-origin"
+                          srcdoc> con CSP, aviso y botón de imágenes bloqueadas, altura ajustada con
+                          ResizeObserver y listeners de clic/Esc; props htmlSaneado, cargarImagenesRemotas
+                          y permitirImagenesRemotas; emits abrirEnlace, volver y mostrarImagenes),
+                          CabeceraCorreo.vue (De, Para, Cc, fecha larga y asunto; props correo, para, cc)
+                          y AdjuntosLista.vue (nombre, tamaño legible con formatearTamano y "Descarga
+                          disponible próximamente"; prop adjuntos).
     VisorCorreo.vue       Ocupa todo el ancho (grid-column: 2 / -1). Recibe correo, cuentaId, rutaImap
                           (carpeta activa, no fija "INBOX"), cargarImagenesRemotas y marcarLeidoAlAbrir; emite
                           volver, alternarFavorito, marcarNoLeido y correoLeido({cuentaId, rutaImap, uid}).
-                          Arriba: barra con flecha "←" (aria-label "Volver a la bandeja"), asunto, botón
-                          estrella (alternar favorito, aria-label Añadir/Quitar de destacados) y botón
-                          "Marcar como no leído". Cuando obtener_correo carga bien, el ajuste
-                          marcarLeidoAlAbrir está activo, el correo no estaba leído y sigue siendo el
-                          seleccionado (mismo uid, cuenta y carpeta), llama a marcar_leido(true) y emite
-                          correoLeido; si la carga falla no marca nada. Debajo: cabecera (De, Para, Cc, fecha larga,
-                          asunto), cuerpo: HTML saneado con DOMPurify dentro de <iframe
+                          Conserva la carga con invoke("obtener_correo"), la protección contra respuestas
+                          atrasadas comparando uid, cuenta y carpeta, el marcado automático como leído,
+                          la barra superior (flecha "←" con aria-label "Volver a la bandeja", asunto,
+                          estrella de favorito y "Marcar como no leído"), los estados "Cargando…" y de
+                          error, el texto plano en <pre> y el permiso de imágenes por correo. Delega la
+                          presentación en components/visor/ y la seguridad del HTML en utils/correoHtml.ts.
+                          Cuando obtener_correo carga bien, el ajuste marcarLeidoAlAbrir está activo, el
+                          correo no estaba leído y sigue siendo el seleccionado (mismo uid, cuenta y
+                          carpeta), llama a marcar_leido(true) y emite correoLeido; si la carga falla no
+                          marca nada. El HTML se limpia con DOMPurify y se muestra en <iframe
                           sandbox="allow-same-origin" srcdoc> con CSP (default-src 'none'; img-src data:
                           [https: si el ajuste está activo o se permitió para este correo]; style-src
-                          'unsafe-inline'), o texto plano en <pre>. Nunca usa v-html. Si el ajuste global
-                          está activo, img-src data: https: desde el inicio, sin aviso ni botón; si está
-                          desactivado, imágenes remotas bloqueadas con aviso y botón por correo. Clics en
-                          enlaces se interceptan y se abren con openUrl solo si son http/https/mailto. Esc
-                          dentro del iframe también emite "volver". Llama a obtener_correo con la ruta
-                          recibida (no fija "INBOX") e ignora respuestas atrasadas comparando uid, cuenta y
-                          carpeta. Lista adjuntos (nombre y tamaño) con "Descarga disponible próximamente".
+                          'unsafe-inline'); nunca usa v-html. Si el ajuste global está activo, img-src
+                          data: https: desde el inicio, sin aviso ni botón; si está desactivado, imágenes
+                          remotas bloqueadas con aviso y botón por correo. Clics en enlaces se interceptan
+                          y se abren con openUrl solo si son http/https/mailto. Esc dentro del iframe
+                          también emite "volver". Lista adjuntos con "Descarga disponible próximamente".
     VistaAjustes.vue      Panel "Privacidad" con dos interruptores: "Cargar imágenes remotas en los
                           correos" y "Marcar como leído al abrir un correo". Al cambiarlos guarda con
                           guardar_ajuste y emite actualizar / actualizarMarcarLeido; errores en pantalla.
@@ -358,7 +372,8 @@ Reglas de seguridad del visor de correo:
 - **Interfaz optimista**: App actualiza al instante `correos`/`correoSeleccionado` y el contador de no leídos; si falla, revierte solo el campo intentado identificando cuenta + carpeta + uid (el contador por su ruta si la cuenta no cambió) y muestra un aviso discreto. Tras favorito refresca contadores con `estado_carpetas` en segundo plano (incluye Destacados).
 - **Nunca usar `v-html`** con contenido de correos. El HTML del correo siempre pasa por DOMPurify y se muestra en `<iframe sandbox="allow-same-origin">` (sin `allow-scripts`) con `srcdoc` que incluye CSP `default-src 'none'; img-src data:[ https:]; style-src 'unsafe-inline'`.
 - **Imágenes remotas**: el ajuste `cargar_imagenes_remotas` vale `true` por defecto (si no existe en SQLite), de modo que la CSP permite `img-src data: https:` desde el inicio (nunca `http:`), sin aviso ni botón. Si el usuario lo desactiva, la CSP queda en `img-src data:` y, si el HTML tiene imágenes remotas, se muestra el aviso y el botón "Mostrar imágenes de este correo" (solo para ese correo). Riesgo asumido: con el ajuste activo se cargan píxeles de rastreo; por eso existe el interruptor en Ajustes > Privacidad.
-- Los enlaces del iframe se interceptan en el padre y solo se abren con el plugin opener si son `http`, `https` o `mailto`.
+- Los enlaces del iframe se interceptan y solo se abren con el plugin opener si son `http`, `https` o `mailto` (decisión aislada en `obtenerUrlEnlacePermitido`/`esEnlacePermitido` de `utils/correoHtml.ts`).
+- La configuración de DOMPurify, la detección de imágenes remotas, la CSP, el `srcdoc` y la validación de protocolos viven en `src/utils/correoHtml.ts` con pruebas en `correoHtml.test.ts`. Comportamiento actual de una imagen `http://`: DOMPurify la conserva (la regex permite `http:`/`https:`), se detecta como remota y la CSP la bloquea siempre porque `img-src` nunca incluye `http:`.
 - Limitación conocida: las imágenes incrustadas con `cid:` no se muestran todavía (el HTML saneado no las resuelve a datos) y la CSP las bloquea.
 
 Plugins de Tauri registrados en `lib.rs`: `tauri-plugin-opener` y `tauri-plugin-dialog`. Permisos en `capabilities/default.json`: `core:default`, `dialog:default` y `opener:allow-open-url` con scope explícito `http://*`, `https://*`, `mailto:*` (mínimo necesario; `conectar_cuenta_gmail` abre el navegador desde Rust sin pasar por capabilities). El diálogo se usa desde el frontend con `open()` de `@tauri-apps/plugin-dialog`; `info_archivo` solo lee metadatos (`std::fs::metadata`), nunca el contenido del adjunto. `VisorCorreo` usa `openUrl` de `@tauri-apps/plugin-opener` para los enlaces de los correos.
@@ -386,7 +401,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
-- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts` y `utils/redactar.test.ts`).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts`, `utils/redactar.test.ts` y `utils/correoHtml.test.ts`, este último con `// @vitest-environment jsdom`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
@@ -405,7 +420,7 @@ Desde la raíz del proyecto:
 - Componentes presentacionales: reciben datos por props y avisan por emits; no guardan estado que deba sobrevivir al borrador ni llaman a invoke("enviar_correo"). El padre conserva el estado dentro de KeepAlive y la lógica de envío.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
-- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` como dependencia de desarrollo para pruebas de funciones puras (sin @vue/test-utils ni jsdom). El HTML de correos nunca se inserta con `v-html`; el texto plano se muestra como texto en `<pre>`.
+- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` y `jsdom` como dependencias de desarrollo (`jsdom` se usa solo en `utils/correoHtml.test.ts` con `// @vitest-environment jsdom`; sin @vue/test-utils). El HTML de correos nunca se inserta con `v-html`; solo se usa el atributo `srcdoc` del iframe con HTML ya saneado y el texto plano se muestra como texto en `<pre>`.
 - El envío valida el asunto y el cuerpo FINALES (los campos editables que se mandan), no el texto base de la plantilla: así también detecta variables sin rellenar o llaves que el usuario dejó o volvió a escribir a mano.
 
 ## Reglas para el asistente
