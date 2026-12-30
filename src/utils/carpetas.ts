@@ -39,3 +39,16 @@ export const TIPOS_CON_NO_LEIDOS = new Set([
 export function nombreAmigableCarpeta(carpeta: Carpeta): string {
   return NOMBRES_CARPETA[carpeta.tipo] ?? (carpeta.nombreVisible || carpeta.rutaImap);
 }
+
+// Nombre visible de la carpeta activa: usa su tipo si está cargada; si aún no
+// llegó, Bandeja de entrada para INBOX y la ruta original para las demás.
+export function nombreCarpetaSegunRuta(
+  carpetas: Carpeta[],
+  rutaImap: string,
+): string {
+  const encontrada = carpetas.find((carpeta) => carpeta.rutaImap === rutaImap);
+  if (encontrada) {
+    return nombreAmigableCarpeta(encontrada);
+  }
+  return rutaImap === "INBOX" ? "Bandeja de entrada" : rutaImap;
+}

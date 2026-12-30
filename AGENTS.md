@@ -23,44 +23,43 @@ Carpetas y archivos importantes:
 ```
 src/
   main.ts                 Arranque de Vue (createApp(App).mount("#app")).
-  App.vue                 Estado raíz: cuentas reales (listar_cuentas; se recargan al recibir cuentasCambiadas
-                          de VistaCuentas), cuentaActiva (por ahora la primera cuenta), carpetas reales
-                          (listar_carpetas), estadosCarpetas/errorCarpetas (estado_carpetas), carpetaActiva
-                          (ruta IMAP original, por defecto "INBOX"), correos reales paginados de esa carpeta
-                          (listar_correos con desplazamiento/limite 50 -> PaginaCorreos: correos, total,
-                          hayMas), cargandoCorreos/cargandoMas/errorCorreos/errorCargarMas, correo
-                          seleccionado, vistaActual y modoCorreos ("lista" | "leyendo").
-                          La vista de correos muestra una sola cosa a la vez: en "lista" ListaCorreos ocupa
-                          todo el ancho; al hacer clic pasa a "leyendo" y VisorCorreo ocupa todo el ancho con
-                          barra de volver. La flecha, @volver o Esc vuelven a "lista"; al cambiar de cuenta,
-                          carpeta o vista se resetea a "lista" sin selección y se recarga (y al cambiar de
-                          cuenta se recargan carpetas y contadores). ListaCorreos se mantiene montada con
-                          v-show mientras se lee y App guarda/restaura su scrollTop; los correos ya cargados
-                          con "Cargar más" se conservan al volver. Las respuestas atrasadas de listar_correos
-                          se ignoran comparando secuencia, cuenta y carpeta. "Actualizar" recarga desde 0 y
-                          refresca contadores. También guarda cargarImagenesRemotas y marcarLeidoAlAbrir
-                          (ambos por defecto true; se cargan al montar con obtener_ajuste) y los pasa por props
-                          a VisorCorreo y VistaAjustes; VistaAjustes avisa con @actualizar y
-                          @actualizar-marcar-leido. Pasa carpetas, contadores, carpetaActiva y errorCarpetas a
-                          SidebarCuentas, y rutaImap a VisorCorreo.
-                          Interfaz optimista: al marcar leído/no leído o favorito actualiza de inmediato
-                          correos y correoSeleccionado (identificados por cuenta + carpeta + uid) y el
-                          contador de no leídos (+1/-1); si Rust falla revierte solo el campo intentado y
-                          muestra un aviso discreto (avisoError, fijo abajo a la derecha). Tras cambiar
-                          favorito refresca contadores con estado_carpetas en segundo plano (incluye
-                          Destacados). Maneja @alternar-favorito (lista y visor), @marcar-no-leido y
-                          @correo-leido (marcado automático ya hecho por el visor).
-                          Reparte props/emits y elige la vista con v-if / v-else-if / v-else, salvo
-                          VistaRedactar, que va dentro de <KeepAlive> con v-if="vistaActual === 'redactar'"
-                          para que un envío en curso continúe y muestre su resultado al volver.
-                          Pasa cuentas por props a VistaCuentas y VistaRedactar.
-                          Recarga de datos: mantiene `versionesRecarga` (contador por vista) que se
-                          incrementa en `cambiarVista` aunque se pulse la opción ya activa; cada vista lo
-                          recibe por prop `versionRecarga` y lo observa con watch (y onMounted/onActivated)
-                          para volver a llamar a sus comandos de carga. Los contadores/bandeja usan
-                          `secuenciaCuentas`, `secuenciaCarpetas`, `secuenciaEstados` y `secuenciaCorreos`
-                          para descartar respuestas atrasadas. Pulsar la carpeta ya activa equivale a
-                          "Actualizar" (lista y contadores) y vuelve a modo lista.
+  App.vue                 Composición (≈307 líneas): conserva las cuentas reales (listar_cuentas; se
+                          recargan al recibir cuentasCambiadas de VistaCuentas), la vistaActual, versionesRecarga,
+                          el ref de ListaCorreos, los ajustes con useAjustes, el aviso con useAvisoError, la
+                          bandeja con useBandeja y las acciones optimistas con useAccionesCorreo; conecta las
+                          vistas por props/emits y mantiene template y estilos. La vista de correos muestra una
+                          sola cosa a la vez: en "lista" ListaCorreos ocupa todo el ancho; al hacer clic pasa a
+                          "leyendo" y VisorCorreo ocupa todo el ancho con barra de volver. La flecha, @volver o
+                          Esc vuelven a "lista"; al cambiar de cuenta, carpeta o vista se resetea a "lista" sin
+                          selección y se recarga (y al cambiar de cuenta se recargan carpetas y contadores).
+                          ListaCorreos se mantiene montada con v-show mientras se lee y useBandeja
+                          guarda/restaura su scrollTop; los correos ya cargados con "Cargar más" se conservan al
+                          volver. Interfaz optimista: al marcar leído/no leído o favorito actualiza de inmediato
+                          correos y correoSeleccionado (por cuenta + carpeta + uid) y el contador de no leídos
+                          (+1/-1); si Rust falla revierte solo el campo intentado y muestra avisoError fijo abajo
+                          a la derecha. Tras favorito refresca contadores con estado_carpetas en segundo plano
+                          (incluye Destacados). Reparte props/emits y elige la vista con v-if / v-else-if / v-else,
+                          salvo VistaRedactar dentro de <KeepAlive> con v-if="vistaActual === 'redactar'" para
+                          que un envío en curso continúe. Pasa cuentas por props a VistaCuentas y VistaRedactar.
+                          Recarga de datos: versionesRecarga (contador por vista) se incrementa en cambiarVista
+                          aunque se pulse la opción ya activa; cada vista lo recibe por versionRecarga y lo
+                          observa. Pulsar la carpeta ya activa equivale a "Actualizar" y vuelve a modo lista.
+  composables/            Lógica con estado extraída de App.vue (sin plantilla):
+                          useAjustes.ts        Los dos ajustes (true por defecto si no existen), carga con
+                                               obtener_ajuste y handlers para VistaAjustes.
+                          useAvisoError.ts     avisoError temporal de 5 s y limpieza del temporizador.
+                          useBandeja.ts        Recibe cuentas, vistaActual y la ref de ListaCorreos; mantiene
+                                               cuentaActiva (primera cuenta), carpetas, estadosCarpetas,
+                                               carpetaActiva, correos paginados de 50, total/hayMas, estados
+                                               de carga/error, selección, modoCorreos, scroll, Esc y las
+                                               secuencias contra respuestas atrasadas; conserva el watch
+                                               inmediato de cuenta/carpeta/vista.
+                          useAccionesCorreo.ts Recibe por parámetro el estado y las acciones de useBandeja
+                                               y useAvisoError; gestiona leído/favorito optimista, reversión
+                                               por cuenta+carpeta+uid y refresco de contadores tras favorito.
+                                               Contiene los invoke("marcar_leido"/"marcar_favorito") que
+                                               antes estaban en App (VisorCorreo conserva su marcar_leido
+                                               automático y useRedactar su enviar_correo).
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
                           favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
                           textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
@@ -85,7 +84,11 @@ src/
                           calcularDestinatariosUnicos, claveVariable, variablesUnicasPlantilla,
                           construirSegmentosPlantilla, hayDatosPlantillaEscritos, resolverTextoPlantilla
                           y validarEnvioRedactar; tipos ConfirmacionEnvio y ConfirmacionPlantilla.
-                          11 pruebas en utils/redactar.test.ts (total 57 Vitest).
+                          11 pruebas en utils/redactar.test.ts (total 75 Vitest).
+  utils/correos.ts        Funciones puras de la bandeja: aplicarCambioEnLista,
+                          aplicarCambioEnSeleccionado, revertirCampoEnLista, revertirCampoEnSeleccionado,
+                          esMismoCorreo, ajustarContadorNoLeidos, combinarPaginaCorreos y
+                          formatearRangoCorreos. 14 pruebas en utils/correos.test.ts.
   utils/correoHtml.ts     Funciones puras de seguridad del HTML del visor: sanearHtmlCorreo (DOMPurify
                           con la misma configuración restrictiva), esUrlRemota, detectarImagenesRemotas,
                           construirCsp, construirSrcdoc, obtenerUrlEnlacePermitido y esEnlacePermitido.
@@ -93,7 +96,9 @@ src/
   utils/correoFormato.ts  formatearFechaLarga para la cabecera del visor.
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
-                          español por tipo, tipos con contador de no leídos y nombreAmigableCarpeta.
+                          español por tipo, tipos con contador de no leídos, nombreAmigableCarpeta y
+                          nombreCarpetaSegunRuta (nombre de la carpeta activa con fallback INBOX/ruta).
+                          4 pruebas en utils/carpetas.test.ts.
   components/
     SidebarCuentas.vue    Opción Cuentas arriba del botón Redactar; debajo las carpetas REALES de Gmail en
                           orden fijo: Bandeja de entrada, Destacados, Enviados, Borradores, Spam, Papelera,
@@ -401,7 +406,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
-- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts`, `utils/redactar.test.ts` y `utils/correoHtml.test.ts`, este último con `// @vitest-environment jsdom`).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts`, `utils/redactar.test.ts`, `utils/correoHtml.test.ts` —este último con `// @vitest-environment jsdom`—, `utils/correos.test.ts` y `utils/carpetas.test.ts`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
@@ -418,6 +423,7 @@ Desde la raíz del proyecto:
 - Texto literal con llaves dobles en templates (por ejemplo `{{ campo }}` como ejemplo visible) siempre con `v-pre` en ese elemento; si es un atributo, mover el texto al `<script>` y enlazarlo con `:prop`. No dejar `{{ }}` literales sin protección dentro de texto de template.
 - `templates` de plantillas: se guardan como texto plano con variables `{{nombre}}`; en Redactar, `extraerVariables`, `variablesSinValor` y `reemplazarVariables` de `src/utils/marcadores.ts` construyen el formulario y sustituyen las variables al pulsar "Aplicar valores" (con `estadoPlantilla` `"rellenando"` | `"aplicada"`). `llavesInvalidas` impide guardar plantillas con llaves vacías, sin cerrar o anidadas, y Enviar rechaza cualquier `{{` o `}}` que quede en los campos finales.
 - Componentes presentacionales: reciben datos por props y avisan por emits; no guardan estado que deba sobrevivir al borrador ni llaman a invoke("enviar_correo"). El padre conserva el estado dentro de KeepAlive y la lógica de envío.
+- Lógica con estado de `App.vue` en `src/composables/`: `useAjustes`, `useAvisoError`, `useBandeja` y `useAccionesCorreo`. Si un composable depende de otro se le pasa por parámetro (por ejemplo `useAccionesCorreo` recibe refs y funciones de `useBandeja`/`useAvisoError`) para evitar acoplamiento circular; `App.vue` solo compone, conecta props/emits y conserva template y estilos. Las funciones puras de la bandeja viven en `utils/correos.ts` con pruebas.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
 - Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` y `jsdom` como dependencias de desarrollo (`jsdom` se usa solo en `utils/correoHtml.test.ts` con `// @vitest-environment jsdom`; sin @vue/test-utils). El HTML de correos nunca se inserta con `v-html`; solo se usa el atributo `srcdoc` del iframe con HTML ya saneado y el texto plano se muestra como texto en `<pre>`.
