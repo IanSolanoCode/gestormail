@@ -61,12 +61,12 @@ src/
                                                antes estaban en App (VisorCorreo conserva su marcar_leido
                                                automático y useRedactar su enviar_correo).
   types.ts                Interfaces compartidas: Correo (uid, remitente, remitenteEmail, asunto, fecha, leido,
-                          favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, asunto, fecha,
-                          textoPlano, html, adjuntos), AdjuntoInfo (nombre, tipo, tamano), Cuenta (id, email,
-                          proveedor), Contacto, Grupo, Plantilla, Adjunto, Carpeta (nombre, nombreVisible,
-                          rutaImap, tipo), EstadoCarpeta (rutaImap, total, noLeidos), PaginaCorreos (correos,
-                          total, hayMas); tipo Vista ("correos" | "contactos" | "grupos" | "plantillas" |
-                          "redactar" | "cuentas" | "ajustes").
+                          favorito), CorreoCompleto (uid, remitente, remitenteEmail, para, cc, messageId,
+                          references, replyTo, asunto, fecha, textoPlano, html, adjuntos), AdjuntoInfo (nombre,
+                          tipo, tamano), Cuenta (id, email, proveedor), Contacto, Grupo, Plantilla, Adjunto,
+                          Carpeta (nombre, nombreVisible, rutaImap, tipo), EstadoCarpeta (rutaImap, total,
+                          noLeidos), PaginaCorreos (correos, total, hayMas); tipo Vista ("correos" |
+                          "contactos" | "grupos" | "plantillas" | "redactar" | "cuentas" | "ajustes").
   utils/marcadores.ts     Funciones puras extraerVariables (nombres únicos normalizando trim,
                           espacios internos colapsados y mayúsculas/minúsculas; conserva la primera
                           forma escrita y el orden), reemplazarVariables (sustituye todas las
@@ -84,7 +84,7 @@ src/
                           calcularDestinatariosUnicos, claveVariable, variablesUnicasPlantilla,
                           construirSegmentosPlantilla, hayDatosPlantillaEscritos, resolverTextoPlantilla
                           y validarEnvioRedactar; tipos ConfirmacionEnvio y ConfirmacionPlantilla.
-                          11 pruebas en utils/redactar.test.ts (total 75 Vitest).
+                          11 pruebas en utils/redactar.test.ts (total 98 Vitest).
   utils/correos.ts        Funciones puras de la bandeja: aplicarCambioEnLista,
                           aplicarCambioEnSeleccionado, revertirCampoEnLista, revertirCampoEnSeleccionado,
                           esMismoCorreo, ajustarContadorNoLeidos, combinarPaginaCorreos y
@@ -92,8 +92,16 @@ src/
   utils/correoHtml.ts     Funciones puras de seguridad del HTML del visor: sanearHtmlCorreo (DOMPurify
                           con la misma configuración restrictiva), esUrlRemota, detectarImagenesRemotas,
                           construirCsp, construirSrcdoc, obtenerUrlEnlacePermitido y esEnlacePermitido.
-                          16 pruebas en utils/correoHtml.test.ts con jsdom solo en ese archivo.
+                          16 pruebas en utils/correoHtml.test.ts con jsdom en ese archivo.
   utils/correoFormato.ts  formatearFechaLarga para la cabecera del visor.
+  utils/respuestas.ts     Funciones puras para responder y reenviar: prefijarAsunto (Re/Fwd sin duplicar
+                          prefijos), destinatariosResponder (Reply-To o remitente; si el remitente soy yo,
+                          Para originales), destinatariosResponderATodos (añade Para y Cc sin mí, sin
+                          repetidos, minúsculas y trim), construirReferencias (References + messageId, sin
+                          repetir, máximo 20 o null sin messageId), citarMensaje (cita con "> " o bloque
+                          reenviado con dos líneas arriba) y htmlATexto (DOMParser sobre HTML saneado, sin
+                          tocar el documento real). 18 pruebas en utils/respuestas.test.ts y 5 en
+                          utils/respuestasHtml.test.ts (este último con // @vitest-environment jsdom).
   utils/carpetas.ts       Utilidades puras para la barra lateral: orden de carpetas especiales
                           (inbox, flagged, sent, drafts, junk, trash, important, all), nombres amigables en
                           español por tipo, tipos con contador de no leídos, nombreAmigableCarpeta y
@@ -319,12 +327,16 @@ src-tauri/
                             menor y hace LOGOUT siempre. Carpeta vacía o desplazamiento >= total -> lista
                             vacía sin error.
                           - obtener_correo(cuenta_id, ruta_imap, uid) -> CorreoCompleto (uid, remitente,
-                            remitenteEmail, para, cc, asunto, fecha, textoPlano, html, adjuntos). EXAMINE,
-                            consulta RFC822.SIZE y si supera 25 MB devuelve "Este correo es demasiado grande
-                            para mostrarlo todavía."; si no, UID FETCH (INTERNALDATE BODY.PEEK[]) y analiza con
-                            mail-parser. Solo toma partes reales Text/Html; si no hay ninguna devuelve
-                            textoPlano "(Este correo no tiene contenido de texto.)". adjuntos = Vec<AdjuntoInfo>
-                            (nombre, tipo, tamano) sin contenido. LOGOUT siempre.
+                            remitenteEmail, para, cc, messageId, references, replyTo, asunto, fecha,
+                            textoPlano, html, adjuntos). EXAMINE, consulta RFC822.SIZE y si supera 25 MB
+                            devuelve "Este correo es demasiado grande para mostrarlo todavía."; si no,
+                            UID FETCH (INTERNALDATE BODY.PEEK[]) y analiza con mail-parser. Solo toma partes
+                            reales Text/Html; si no hay ninguna devuelve textoPlano "(Este correo no tiene
+                            contenido de texto.)". messageId se devuelve con <...> (mail-parser lo da sin
+                            ángulos), references es el valor de la cabecera tal cual y replyTo solo emails;
+                            cualquier ausencia queda en null o lista vacía. adjuntos = Vec<AdjuntoInfo>
+                            (nombre, tipo, tamano) sin contenido. LOGOUT siempre. Los errores y logs nunca
+                            incluyen estas cabeceras. Pruebas unitarias en `lectura.rs` (2).
                           - marcar_leido(cuenta_id, ruta_imap, uid, leido) y marcar_favorito(cuenta_id, ruta_imap,
                             uid, favorito) -> Result<(), String>. Son los únicos comandos que abren la
                             carpeta con SELECT (lectura/escritura) y hacen UID STORE con +FLAGS.SILENT o
@@ -336,20 +348,30 @@ src-tauri/
                             contenido de los correos es privado y no debe imprimirse ni registrarse en logs.
   src/correo_smtp.rs      Envío real por SMTP de Gmail con XOAUTH2 (backend listo; sin pantalla conectada):
                           comando enviar_correo(app, estado, tokens, cuenta_id, destinatarios,
-                          ocultar_destinatarios, asunto, cuerpo, adjuntos) -> Result<(), String>.
+                          ocultar_destinatarios, asunto, cuerpo, adjuntos, en_respuesta_a, referencias) ->
+                          Result<(), String>. Los dos últimos son Option<String> (Tauri los trata como
+                          opcionales; un envío normal sin ellos no cambia).
                           - Valida en Rust: 1–100 destinatarios, formato de email, sin duplicados normalizando
                             trim/minúsculas, asunto no vacío y rechazo de CR/LF en asunto, destinatarios y
                             nombres de adjuntos (anti-inyección de cabeceras). También valida la dirección de
                             la propia cuenta (`email_valido`) antes de construir el mensaje, con error genérico.
+                          - Cabeceras de hilo estrictas: en_respuesta_a debe ser un Message-ID `<algo>` sin
+                            espacios/CR/LF y máximo 255 caracteres; referencias son hasta 20 Message-ID
+                            separados por un espacio (si llegan más se conserva el primero y los 19 últimos).
+                            Cualquier valor inválido devuelve "Los datos de la respuesta no son válidos." y
+                            no se envía nada. Con en_respuesta_a se escriben In-Reply-To y References (usando
+                            los tipos `InReplyTo`/`References` de lettre); si no hay References se usa el
+                            propio en_respuesta_a; sin ambos parámetros no se añade ninguna cabecera.
                           - `repartir_destinatarios` (función pura): con más de un destinatario y
                             ocultar_destinatarios=true, Para = la propia cuenta y Cco = el resto excluyendo la
                             cuenta comparada en minúsculas (no aparece a la vez en Para y Cco). Si la cuenta es
                             el único destinatario, queda solo en Para (sin Cco). Si no se oculta, todos en Para.
-                          - Pruebas unitarias en `#[cfg(test)] mod pruebas` (20 pruebas, sin red, BD ni tokens;
-                            solo direcciones inventadas `@ejemplo.com`) que cubren `email_valido`,
-                            `validar_destinatarios`, `validar_asunto`, `repartir_destinatarios` y cabeceras/sobre
-                            de `construir_mensaje` (lettre quita la cabecera Bcc del mensaje y deja los
-                            destinatarios en el sobre).
+                          - Pruebas unitarias en `#[cfg(test)] mod pruebas` (28 pruebas en correo_smtp.rs;
+                            total 30 con las 2 de lectura.rs; sin red, BD ni tokens; solo direcciones
+                            inventadas `@ejemplo.com`) que cubren `email_valido`, `validar_destinatarios`,
+                            `validar_asunto`, `repartir_destinatarios`, validación de Message-ID/References,
+                            cabeceras In-Reply-To/References y cabeceras/sobre de `construir_mensaje`
+                            (lettre quita la cabecera Bcc del mensaje y deja los destinatarios en el sobre).
                           - Adjuntos: cada ruta debe ser un archivo existente (no carpeta), total máximo 18 MB
                             (comprobado con metadatos y al leer), nombre tomado de file_name y errores sin
                             rutas ni nombres.
@@ -406,7 +428,7 @@ Desde la raíz del proyecto:
 
 - `npm run tauri dev` — lanza la app en desarrollo (Vite + Tauri).
 - `npm run build` — `vue-tsc --noEmit && vite build` (comprueba tipos y compila el frontend).
-- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts`, `utils/redactar.test.ts`, `utils/correoHtml.test.ts` —este último con `// @vitest-environment jsdom`—, `utils/correos.test.ts` y `utils/carpetas.test.ts`).
+- `npm test` — `vitest run` (pruebas unitarias de funciones puras del frontend; `utils/marcadores.test.ts`, `utils/borrador.test.ts`, `utils/redactar.test.ts`, `utils/correoHtml.test.ts` y `utils/respuestasHtml.test.ts` —estos dos con `// @vitest-environment jsdom`—, `utils/correos.test.ts`, `utils/carpetas.test.ts` y `utils/respuestas.test.ts`).
 - `cargo check` — comprobación de Rust; ejecutarlo dentro de `src-tauri/` o con `--manifest-path src-tauri/Cargo.toml`.
 - `cargo test` — pruebas unitarias de Rust; ejecutarlo dentro de `src-tauri/` o con `cargo test --manifest-path src-tauri/Cargo.toml`. Las pruebas de `correo_smtp` no usan red, tokens ni la base de datos real (direcciones inventadas `@ejemplo.com`).
 
@@ -426,7 +448,7 @@ Desde la raíz del proyecto:
 - Lógica con estado de `App.vue` en `src/composables/`: `useAjustes`, `useAvisoError`, `useBandeja` y `useAccionesCorreo`. Si un composable depende de otro se le pasa por parámetro (por ejemplo `useAccionesCorreo` recibe refs y funciones de `useBandeja`/`useAvisoError`) para evitar acoplamiento circular; `App.vue` solo compone, conecta props/emits y conserva template y estilos. Las funciones puras de la bandeja viven en `utils/correos.ts` con pruebas.
 - La interfaz está en español y los comentarios del código son breves y en español.
 - Las carpetas de Gmail se muestran con nombres amigables según su `tipo` (orden fijo `utils/carpetas.ts`) y las etiquetas con su `nombreVisible`; para comandos se usa siempre `rutaImap` (nombre IMAP original, UTF-7 modificado sin decodificar).
-- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` y `jsdom` como dependencias de desarrollo (`jsdom` se usa solo en `utils/correoHtml.test.ts` con `// @vitest-environment jsdom`; sin @vue/test-utils). El HTML de correos nunca se inserta con `v-html`; solo se usa el atributo `srcdoc` del iframe con HTML ya saneado y el texto plano se muestra como texto en `<pre>`.
+- Frontend: dependencias nuevas `dompurify` (limpieza de HTML de correos) y `@tauri-apps/plugin-opener` (`openUrl` para enlaces externos); `vitest` y `jsdom` como dependencias de desarrollo (`jsdom` se usa solo en `utils/correoHtml.test.ts` y `utils/respuestasHtml.test.ts` con `// @vitest-environment jsdom`; sin @vue/test-utils). El HTML de correos nunca se inserta con `v-html`; solo se usa el atributo `srcdoc` del iframe con HTML ya saneado y el texto plano se muestra como texto en `<pre>`.
 - El envío valida el asunto y el cuerpo FINALES (los campos editables que se mandan), no el texto base de la plantilla: así también detecta variables sin rellenar o llaves que el usuario dejó o volvió a escribir a mano.
 
 ## Reglas para el asistente

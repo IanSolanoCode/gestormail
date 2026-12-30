@@ -26,6 +26,9 @@ export interface CorreoCompleto {
   remitenteEmail: string;
   para: string[];
   cc: string[];
+  messageId: string | null;
+  references: string | null;
+  replyTo: string[];
   asunto: string;
   fecha: string;
   textoPlano: string | null;

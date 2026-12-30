@@ -1,7 +1,7 @@
 // Lectura del contenido de un correo concreto (solo lectura, límite de 25 MB).
 
 use futures_util::TryStreamExt;
-use mail_parser::{MessageParser, PartKind};
+use mail_parser::{HeaderName, MessageParser, PartKind};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tokio::net::TcpStream;
@@ -34,6 +34,9 @@ pub struct CorreoCompleto {
     pub remitente_email: String,
     pub para: Vec<String>,
     pub cc: Vec<String>,
+    pub message_id: Option<String>,
+    pub references: Option<String>,
+    pub reply_to: Vec<String>,
     pub asunto: String,
     pub fecha: String,
     pub texto_plano: Option<String>,
@@ -95,6 +98,22 @@ fn analizar_correo(
 
     let para = direcciones_a_emails(mensaje.to());
     let cc = direcciones_a_emails(mensaje.cc());
+    let reply_to = direcciones_a_emails(mensaje.reply_to());
+
+    // mail-parser devuelve el identificador sin los ángulos; los restauramos
+    // para que el frontend y el envío trabajen con el Message-ID completo.
+    let message_id = mensaje
+        .message_id()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("<{id}>"));
+
+    // References se devuelve como el valor de la cabecera, sin interpretarlo.
+    let references = mensaje
+        .headers()
+        .get(HeaderName::References)
+        .map(|cabecera| String::from_utf8_lossy(cabecera.raw_value()).trim().to_string())
+        .filter(|valor| !valor.is_empty());
 
     // Solo tomamos partes reales de texto (Kind::Text) y de HTML (Kind::Html)
     // para no convertir automáticamente una en la otra.
@@ -162,6 +181,9 @@ fn analizar_correo(
         remitente_email,
         para,
         cc,
+        message_id,
+        references,
+        reply_to,
         asunto,
         fecha,
         texto_plano,
@@ -248,4 +270,53 @@ pub async fn obtener_correo(
     let _ = sesion.logout().await;
 
     resultado
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    // Analiza un mensaje inventado con cabeceras de hilo y Reply-To.
+    #[test]
+    fn analizar_correo_extrae_cabeceras_de_hilo() {
+        let bruto = b"From: Uno <uno@ejemplo.com>\r\n\
+To: Dos <dos@ejemplo.com>\r\n\
+Cc: Tres <tres@ejemplo.com>\r\n\
+Reply-To: Respuesta <respuesta@ejemplo.com>, otra@ejemplo.com\r\n\
+Message-ID: <original@ejemplo.com>\r\n\
+References: <raiz@ejemplo.com> <original@ejemplo.com>\r\n\
+Subject: Hola\r\n\
+Date: Tue, 29 Dec 2026 10:00:00 +0000\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Cuerpo del correo\r\n";
+
+        let correo = analizar_correo(7, bruto, None).expect("correo válido");
+        assert_eq!(correo.message_id.as_deref(), Some("<original@ejemplo.com>"));
+        assert_eq!(
+            correo.references.as_deref(),
+            Some("<raiz@ejemplo.com> <original@ejemplo.com>")
+        );
+        assert_eq!(
+            correo.reply_to,
+            vec!["respuesta@ejemplo.com", "otra@ejemplo.com"]
+        );
+        assert_eq!(correo.para, vec!["dos@ejemplo.com"]);
+        assert_eq!(correo.cc, vec!["tres@ejemplo.com"]);
+    }
+
+    #[test]
+    fn analizar_correo_sin_cabeceras_de_hilo_las_deja_vacias() {
+        let bruto = b"From: Uno <uno@ejemplo.com>\r\n\
+To: Dos <dos@ejemplo.com>\r\n\
+Subject: Sin hilo\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Hola\r\n";
+
+        let correo = analizar_correo(8, bruto, None).expect("correo válido");
+        assert_eq!(correo.message_id, None);
+        assert_eq!(correo.references, None);
+        assert!(correo.reply_to.is_empty());
+    }
 }

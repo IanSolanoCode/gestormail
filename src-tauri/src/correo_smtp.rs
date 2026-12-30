@@ -7,7 +7,7 @@
 // - No se reintenta automáticamente: un reintento podría duplicar el correo.
 // - Gmail guarda la copia en Enviados al enviar por SMTP; no se hace APPEND a IMAP.
 
-use lettre::message::header::ContentType;
+use lettre::message::header::{ContentType, InReplyTo, References};
 use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -27,6 +27,9 @@ const MAX_ADJUNTOS_BYTES: u64 = 18 * 1024 * 1024;
 const TIMEOUT_ENVIO: Duration = Duration::from_secs(60);
 const MENSAJE_SESION_CADUCADA: &str =
     "La sesión de Google caducó. Elimina la cuenta y vuelve a conectarla.";
+const MENSAJE_RESPUESTA_INVALIDA: &str = "Los datos de la respuesta no son válidos.";
+const MAX_LONGITUD_MESSAGE_ID: usize = 255;
+const MAX_IDS_REFERENCES: usize = 20;
 
 // Adjunto leído de disco (solo se usa en memoria para construir el MIME).
 struct AdjuntoCargado {
@@ -138,6 +141,64 @@ fn validar_asunto(asunto: &str) -> Result<String, String> {
         return Err("El asunto no puede estar vacío.".to_string());
     }
     Ok(limpio.to_string())
+}
+
+// Valida un Message-ID estricto: <algo>, sin espacios ni CR/LF, máximo 255 caracteres.
+fn message_id_valido(id: &str) -> bool {
+    if id.is_empty() || id.chars().count() > MAX_LONGITUD_MESSAGE_ID {
+        return false;
+    }
+    if !id.starts_with('<') || !id.ends_with('>') {
+        return false;
+    }
+    let interior = &id[1..id.len() - 1];
+    if interior.is_empty() {
+        return false;
+    }
+    !interior
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>')
+}
+
+// Valida referencias separadas por un espacio y conserva primero + últimos 19.
+fn validar_referencias(texto: &str) -> Result<String, String> {
+    if texto.is_empty() || texto.contains('\r') || texto.contains('\n') {
+        return Err(MENSAJE_RESPUESTA_INVALIDA.to_string());
+    }
+    let ids: Vec<&str> = texto.split(' ').collect();
+    if ids.is_empty() || ids.iter().any(|id| !message_id_valido(id)) {
+        return Err(MENSAJE_RESPUESTA_INVALIDA.to_string());
+    }
+    let ids_finales: Vec<&str> = if ids.len() > MAX_IDS_REFERENCES {
+        let mut recortados = Vec::with_capacity(MAX_IDS_REFERENCES);
+        recortados.push(ids[0]);
+        recortados.extend_from_slice(&ids[ids.len() - (MAX_IDS_REFERENCES - 1)..]);
+        recortados
+    } else {
+        ids
+    };
+    Ok(ids_finales.join(" "))
+}
+
+// Valida y normaliza las cabeceras opcionales de respuesta.
+fn validar_cabeceras_respuesta(
+    en_respuesta_a: Option<String>,
+    referencias: Option<String>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let en_respuesta_a = match en_respuesta_a {
+        Some(id) => {
+            if !message_id_valido(&id) {
+                return Err(MENSAJE_RESPUESTA_INVALIDA.to_string());
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    let referencias = match referencias {
+        Some(texto) => Some(validar_referencias(&texto)?),
+        None => None,
+    };
+    Ok((en_respuesta_a, referencias))
 }
 
 // Tipo MIME aproximado por extensión; desconocido -> application/octet-stream.
@@ -269,7 +330,13 @@ fn construir_mensaje(
     asunto: &str,
     cuerpo: &str,
     adjuntos: &[AdjuntoCargado],
+    en_respuesta_a: Option<&str>,
+    referencias: Option<&str>,
 ) -> Result<Message, String> {
+    let (en_respuesta_a, referencias) = validar_cabeceras_respuesta(
+        en_respuesta_a.map(str::to_string),
+        referencias.map(str::to_string),
+    )?;
     if !email_valido(email_cuenta) {
         return Err("El correo de la cuenta no es válido.".to_string());
     }
@@ -293,6 +360,15 @@ fn construir_mensaje(
             .parse()
             .map_err(|_| "Hay un destinatario con formato de email no válido.".to_string())?;
         builder = builder.bcc(buzon);
+    }
+
+    // Cabeceras de hilo: In-Reply-To y References (References usa las
+    // referencias indicadas o, si no llegan, el propio Message-ID original).
+    if let Some(id) = en_respuesta_a.as_deref() {
+        builder = builder.header(InReplyTo::from(id.to_string()));
+    }
+    if let Some(refs) = referencias.as_deref().or(en_respuesta_a.as_deref()) {
+        builder = builder.header(References::from(refs.to_string()));
     }
 
     if adjuntos.is_empty() {
@@ -345,6 +421,8 @@ pub async fn enviar_correo(
     asunto: String,
     cuerpo: String,
     adjuntos: Vec<String>,
+    en_respuesta_a: Option<String>,
+    referencias: Option<String>,
 ) -> Result<(), String> {
     // 1. Cuenta de Gmail conectada.
     let cuenta = db::obtener_cuenta(&estado, cuenta_id)?;
@@ -355,6 +433,8 @@ pub async fn enviar_correo(
     // 2. Validaciones en Rust (no se confía solo en el frontend).
     let destinatarios = validar_destinatarios(&destinatarios)?;
     let asunto = validar_asunto(&asunto)?;
+    let (en_respuesta_a, referencias) =
+        validar_cabeceras_respuesta(en_respuesta_a, referencias)?;
     let adjuntos_cargados = leer_adjuntos(&adjuntos)?;
 
     // 3. Access token en memoria (se renueva si hace falta).
@@ -368,6 +448,8 @@ pub async fn enviar_correo(
         &asunto,
         &cuerpo,
         &adjuntos_cargados,
+        en_respuesta_a.as_deref(),
+        referencias.as_deref(),
     )?;
 
     // 5. Transporte SMTP con TLS implícito (465) y solo XOAUTH2.
@@ -550,7 +632,7 @@ mod pruebas {
         assert_eq!(para, vec![cuenta.to_string()]);
         assert_eq!(cco, destinatarios);
 
-        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[])
+        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[], None, None)
             .expect("mensaje válido");
         assert_eq!(encabezado(&mensaje, "To").as_deref(), Some(cuenta));
         // Lettre quita la cabecera Bcc del mensaje, pero los destinatarios van en el sobre.
@@ -574,7 +656,7 @@ mod pruebas {
         assert_eq!(para, vec![cuenta.to_string()]);
         assert_eq!(cco, vec!["otro@ejemplo.com".to_string()]);
 
-        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[])
+        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[], None, None)
             .expect("mensaje válido");
         assert_eq!(encabezado(&mensaje, "To").as_deref(), Some(cuenta));
         let sobre = destinatarios_sobre(&mensaje);
@@ -592,7 +674,7 @@ mod pruebas {
         assert_eq!(para, vec![cuenta.to_string()]);
         assert!(cco.is_empty());
 
-        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[])
+        let mensaje = construir_mensaje(cuenta, &destinatarios, true, "Asunto", "Cuerpo", &[], None, None)
             .expect("mensaje válido");
         assert_eq!(encabezado(&mensaje, "To").as_deref(), Some(cuenta));
         assert_eq!(destinatarios_sobre(&mensaje), vec![cuenta.to_string()]);
@@ -610,7 +692,7 @@ mod pruebas {
         assert_eq!(para, destinatarios);
         assert!(cco.is_empty());
 
-        let mensaje = construir_mensaje(cuenta, &destinatarios, false, "Asunto", "Cuerpo", &[])
+        let mensaje = construir_mensaje(cuenta, &destinatarios, false, "Asunto", "Cuerpo", &[], None, None)
             .expect("mensaje válido");
         let to = encabezado(&mensaje, "To").expect("cabecera To");
         assert!(to.contains("uno@ejemplo.com"));
@@ -628,10 +710,173 @@ mod pruebas {
             "Asunto",
             "Cuerpo",
             &[],
+            None,
+            None,
         );
         assert_eq!(
             resultado.err().as_deref(),
             Some("El correo de la cuenta no es válido.")
+        );
+    }
+
+    #[test]
+    fn message_id_valido_acepta_y_rechaza_formas() {
+        assert!(message_id_valido("<original@ejemplo.com>"));
+        let justo_255 = format!("<{}@ejemplo.com>", "a".repeat(241));
+        assert_eq!(justo_255.chars().count(), 255);
+        assert!(message_id_valido(&justo_255));
+
+        assert!(!message_id_valido("<con espacio@ejemplo.com>"));
+        assert!(!message_id_valido("<con\r\nsalto@ejemplo.com>"));
+        assert!(!message_id_valido("<con\nsalto@ejemplo.com>"));
+        assert!(!message_id_valido("<con\rsalto@ejemplo.com>"));
+        assert!(!message_id_valido("sin@angulos.ejemplo.com"));
+        assert!(!message_id_valido("<sin cerrar@ejemplo.com"));
+        assert!(!message_id_valido("<>"));
+        let demasiado_largo = format!("<{}@ejemplo.com>", "a".repeat(250));
+        assert!(demasiado_largo.chars().count() > 255);
+        assert!(!message_id_valido(&demasiado_largo));
+    }
+
+    #[test]
+    fn validar_cabeceras_respuesta_acepta_ausencia_y_datos_validos() {
+        assert_eq!(
+            validar_cabeceras_respuesta(None, None).unwrap(),
+            (None, None)
+        );
+        let (id, refs) = validar_cabeceras_respuesta(
+            Some("<original@ejemplo.com>".to_string()),
+            Some("<raiz@ejemplo.com> <original@ejemplo.com>".to_string()),
+        )
+        .unwrap();
+        assert_eq!(id.as_deref(), Some("<original@ejemplo.com>"));
+        assert_eq!(
+            refs.as_deref(),
+            Some("<raiz@ejemplo.com> <original@ejemplo.com>")
+        );
+    }
+
+    #[test]
+    fn validar_cabeceras_respuesta_rechaza_datos_invalidos() {
+        let invalidos = [
+            (Some("<con espacio@ejemplo.com>".to_string()), None),
+            (Some("<con\r\nsalto@ejemplo.com>".to_string()), None),
+            (Some("<con\nsalto@ejemplo.com>".to_string()), None),
+            (Some("sin@angulos.ejemplo.com".to_string()), None),
+            (
+                Some(format!("<{}@ejemplo.com>", "a".repeat(250))),
+                None,
+            ),
+            (None, Some("".to_string())),
+            (None, Some("<valido@ejemplo.com> ".to_string())),
+            (None, Some(" <valido@ejemplo.com>".to_string())),
+            (None, Some("<a@ejemplo.com>  <b@ejemplo.com>".to_string())),
+            (None, Some("<a@ejemplo.com>\r\nBcc: otro@ejemplo.com".to_string())),
+            (None, Some("<mal id@ejemplo.com>".to_string())),
+        ];
+        for (id, refs) in invalidos {
+            assert_eq!(
+                validar_cabeceras_respuesta(id, refs).unwrap_err(),
+                "Los datos de la respuesta no son válidos."
+            );
+        }
+    }
+
+    #[test]
+    fn validar_referencias_conserva_primero_y_ultimos_19() {
+        let ids: Vec<String> = (0..25)
+            .map(|i| format!("<id{i}@ejemplo.com>"))
+            .collect();
+        let normalizadas = validar_referencias(&ids.join(" ")).unwrap();
+        let partes: Vec<&str> = normalizadas.split(' ').collect();
+        assert_eq!(partes.len(), 20);
+        assert_eq!(partes[0], "<id0@ejemplo.com>");
+        assert_eq!(partes[1], "<id6@ejemplo.com>");
+        assert_eq!(partes[19], "<id24@ejemplo.com>");
+    }
+
+    #[test]
+    fn construir_mensaje_incluye_cabeceras_de_respuesta() {
+        let destinatarios = vec!["uno@ejemplo.com".to_string()];
+        let mensaje = construir_mensaje(
+            "cuenta@ejemplo.com",
+            &destinatarios,
+            false,
+            "Re: Asunto",
+            "Cuerpo",
+            &[],
+            Some("<original@ejemplo.com>"),
+            Some("<raiz@ejemplo.com> <original@ejemplo.com>"),
+        )
+        .expect("mensaje válido");
+        assert_eq!(
+            encabezado(&mensaje, "In-Reply-To").as_deref(),
+            Some("<original@ejemplo.com>")
+        );
+        assert_eq!(
+            encabezado(&mensaje, "References").as_deref(),
+            Some("<raiz@ejemplo.com> <original@ejemplo.com>")
+        );
+    }
+
+    #[test]
+    fn construir_mensaje_con_en_respuesta_a_sin_references_usa_el_id() {
+        let destinatarios = vec!["uno@ejemplo.com".to_string()];
+        let mensaje = construir_mensaje(
+            "cuenta@ejemplo.com",
+            &destinatarios,
+            false,
+            "Re: Asunto",
+            "Cuerpo",
+            &[],
+            Some("<original@ejemplo.com>"),
+            None,
+        )
+        .expect("mensaje válido");
+        assert_eq!(
+            encabezado(&mensaje, "In-Reply-To").as_deref(),
+            Some("<original@ejemplo.com>")
+        );
+        assert_eq!(
+            encabezado(&mensaje, "References").as_deref(),
+            Some("<original@ejemplo.com>")
+        );
+    }
+
+    #[test]
+    fn construir_mensaje_normal_no_incluye_cabeceras_de_respuesta() {
+        let destinatarios = vec!["uno@ejemplo.com".to_string()];
+        let mensaje = construir_mensaje(
+            "cuenta@ejemplo.com",
+            &destinatarios,
+            false,
+            "Asunto",
+            "Cuerpo",
+            &[],
+            None,
+            None,
+        )
+        .expect("mensaje válido");
+        assert!(encabezado(&mensaje, "In-Reply-To").is_none());
+        assert!(encabezado(&mensaje, "References").is_none());
+    }
+
+    #[test]
+    fn construir_mensaje_rechaza_datos_de_respuesta_invalidos() {
+        let destinatarios = vec!["uno@ejemplo.com".to_string()];
+        let resultado = construir_mensaje(
+            "cuenta@ejemplo.com",
+            &destinatarios,
+            false,
+            "Asunto",
+            "Cuerpo",
+            &[],
+            Some("<mal id@ejemplo.com>"),
+            None,
+        );
+        assert_eq!(
+            resultado.err().as_deref(),
+            Some("Los datos de la respuesta no son válidos.")
         );
     }
 }
